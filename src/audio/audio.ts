@@ -38,6 +38,10 @@ export class AudioEngine {
   private enabled = true;
   private noiseBuf: AudioBuffer | null = null;
   private music: Score | null = null;
+  /** Music goes through this, so it can dip while Pip speaks. */
+  private musicBus: GainNode | null = null;
+  private voices = new Map<string, { buffer: AudioBuffer; offset: number; gain: number }>();
+  private voiceSrc: AudioBufferSourceNode | null = null;
   private samples = new Map<SoundName, { buffer: AudioBuffer; offset: number; gain: number }>();
   private musicOn = true;
   private mood: MoodName = 'arch';
@@ -76,7 +80,9 @@ export class AudioEngine {
     }
     this.drone.gain.linearRampToValueAtTime(0.11, ctx.currentTime + 3);
 
-    const master = this.master;
+    this.musicBus = ctx.createGain();
+    this.musicBus.connect(this.master);
+    const master = this.musicBus;
     const use = (score: Score): void => {
       this.music = score;
       score.setMood(this.mood);
@@ -96,7 +102,61 @@ export class AudioEngine {
       });
       void this.loadSamples(ctx);
     }
+    void this.loadVoices(ctx);
   }
+
+  private async loadVoices(ctx: AudioContext): Promise<void> {
+    const { LINES } = await import('../story/script.ts');
+    // Openings first, so the first line a player hears is ready soonest.
+    const order = [...LINES].sort((a, b) => Number(!/intro|catch/.test(a.id)) - Number(!/intro|catch/.test(b.id)));
+    for (let i = 0; i < order.length; i += 6) {
+      await Promise.all(order.slice(i, i + 6).map(async (l) => {
+        try {
+          const r = await fetch(`/audio/voice/${l.id}.mp3`);
+          if (!r.ok) return;
+          const buffer = await ctx.decodeAudioData(await r.arrayBuffer());
+          const { offset, gain } = levelClip(buffer.getChannelData(0), buffer.sampleRate, -19);
+          this.voices.set(l.id, { buffer, offset, gain });
+        } catch { /* that line is shown as a subtitle only */ }
+      }));
+    }
+  }
+
+  /** How long Pip's recorded line lasts, or null when there is no recording (or sound is off). */
+  voiceLength(id: string): number | null {
+    const v = this.voices.get(id);
+    return v && this.enabled ? v.buffer.duration - v.offset : null;
+  }
+
+  /** Speaks one of Pip's lines over the music, which dips while she talks. Stops any line still playing. */
+  speak(id: string): void {
+    const v = this.voices.get(id), ctx = this.ctx, m = this.master, bus = this.musicBus;
+    if (!v || !ctx || !m || !this.enabled) return;
+    try { this.voiceSrc?.stop(); } catch { /* already stopped */ }
+    const t = ctx.currentTime, len = v.buffer.duration - v.offset;
+    const src = ctx.createBufferSource();
+    src.buffer = v.buffer;
+    const g = ctx.createGain();
+    g.gain.value = v.gain;
+    src.connect(g).connect(m);
+    src.start(t, v.offset);
+    this.voiceSrc = src;
+    if (bus) {
+      bus.gain.cancelScheduledValues(t);
+      bus.gain.setTargetAtTime(0.4, t, 0.12);
+      bus.gain.setTargetAtTime(1, t + len, 0.5);
+    }
+  }
+
+  /** Stops Pip mid-line, for a skipped scene. */
+  hush(): void {
+    try { this.voiceSrc?.stop(); } catch { /* already stopped */ }
+    this.voiceSrc = null;
+    if (this.musicBus && this.ctx) { this.musicBus.gain.cancelScheduledValues(this.ctx.currentTime); this.musicBus.gain.setTargetAtTime(1, this.ctx.currentTime, 0.3); }
+  }
+
+  /** Which lines have recordings loaded; for checks. */
+  voiced(): string[] { return [...this.voices.keys()]; }
 
   private async loadSamples(ctx: AudioContext): Promise<void> {
     await Promise.all(Object.entries(RECORDED).map(async ([name, spec]) => {

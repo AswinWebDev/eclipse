@@ -2,6 +2,8 @@
 
 ECLIPSE's own code and art were made for this project; the art is drawn in code. The music and sound effects in `public/audio` were generated for this project with [ElevenLabs](https://elevenlabs.io) (Eleven Music and the sound-effects model) on a paid Starter plan, from the prompts in `scripts/make-audio.ts`; use of those files is subject to ElevenLabs' terms for that plan. With `?synth`, or if the files cannot be loaded, the game synthesises its own sound instead.
 
+Pip's voice lines in `public/audio/voice` were generated with ElevenLabs text to speech (voice "Jessica", model Eleven v3) from the script in `src/story/script.ts`, under the same plan and terms.
+
 The five replays in `src/openui/fixtures.ts` are outputs of `z-ai-glm-5-3-flash`, recorded through Venice AI's API.
 
 | Piece | Used for | Licence |

@@ -55,7 +55,7 @@ export interface Debug {
 }
 
 export interface UIState {
-  screen: 'title' | 'play' | 'credits';
+  screen: 'title' | 'intro' | 'play' | 'credits';
   inputMode: 'pointer' | 'hands' | null;
   camera: CameraState;
   cameraMessage: string;
@@ -87,10 +87,10 @@ export interface UIState {
    * many characters of it are in so far. Null once the whole program is in.
    */
   reveal: number | null;
-  /** The load whose program was streamed, so its source can fade out after it is all in; -1 for none. */
-  revealShown: number;
   /** Where the game is showing that a hand should go, or null. */
   coach: CoachCue | null;
+  /** The line Pip is saying, shown in a bubble above her. `n` changes with every line. */
+  dialogue: { n: number; id: string; text: string; seconds: number } | null;
   /** The latest lines for the screen-reader log, oldest first. */
   announce: { n: number; text: string }[];
 }

@@ -195,7 +195,7 @@ export class PilotPainter {
     ctx.rotate(q.lean);
     ctx.translate(0, -hipY);
     const shoulderY = hipY - 23;
-    const SUIT = '#f4f1ea', SHADE = '#cdc8de', LINE = '#0b0922', GLOVE = '#b9b3cf';
+    const SUIT = '#f4f1ea', SHADE = '#cdc8de', LINE = '#0b0922', GLOVE = '#b9b3cf', SCARF = '#ff6f91';
 
     const limb = (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, w: number, col: string, tip: string): void => {
       ctx.strokeStyle = LINE; ctx.lineWidth = w + 2.6;
@@ -234,6 +234,19 @@ export class PilotPainter {
     // Pack.
     ctx.fillStyle = SHADE; ctx.strokeStyle = LINE; ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.roundRect(-18, shoulderY + 1, 9, 21, 3); ctx.fill(); ctx.stroke();
+    // Pip's scarf: it streams out behind her, further and wilder the faster she moves.
+    const sp = Math.min(1, Math.hypot(vx, vy) / 420);
+    const lift = clamp(vy / 420, -1, 1) * -9;
+    const w1 = Math.sin(t * 8.5) * (1.2 + 2.2 * sp), w2 = Math.sin(t * 8.5 - 1.2) * (1.6 + 3.2 * sp);
+    const tail = (width: number, col: string): void => {
+      ctx.strokeStyle = col; ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(-5, shoulderY + 1);
+      ctx.quadraticCurveTo(-15 - 5 * sp, shoulderY + 3 + w1 + lift * 0.5, -24 - 9 * sp, shoulderY + 7 + w2 + lift);
+      ctx.stroke();
+    };
+    tail(7.2, LINE);
+    tail(4.6, SCARF);
     // Torso.
     ctx.fillStyle = SUIT;
     ctx.beginPath(); ctx.roundRect(-12, shoulderY - 2, 24, 28, 9); ctx.fill(); ctx.stroke();
@@ -243,6 +256,9 @@ export class PilotPainter {
     ctx.fillStyle = 'rgba(11,9,34,0.18)';
     ctx.beginPath(); ctx.roundRect(-12, shoulderY + 18, 24, 3, 1.5); ctx.fill();
     leg(3.5, q.fFx, q.fFy, SUIT);
+    // The scarf's knot at her neck.
+    ctx.fillStyle = SCARF; ctx.strokeStyle = LINE; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.roundRect(-11, shoulderY - 5, 22, 7, 3.5); ctx.fill(); ctx.stroke();
 
     // Helmet.
     const hx = 1.5, hy = shoulderY - 12 - q.up * 1.5;
@@ -270,6 +286,21 @@ export class PilotPainter {
     }
     ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(vxo - 1, vyo - 0.5, 6.2, Math.PI * 1.08, Math.PI * 1.5); ctx.stroke();
+    // A round ear-piece and an antenna with a star on it, which bobs as she moves.
+    ctx.fillStyle = SCARF; ctx.strokeStyle = LINE; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.arc(hx - 11, hy + 1, 4.4, 0, 6.2832); ctx.fill(); ctx.stroke();
+    const bob = Math.sin(t * 4.2) * 1.6 + sp * 2.5;
+    const ax2 = hx - 6 - bob * 0.6, ay2 = hy - 25 + Math.abs(bob) * 0.3;
+    ctx.strokeStyle = LINE; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(hx - 4, hy - 13.5); ctx.quadraticCurveTo(hx - 4, hy - 20, ax2, ay2); ctx.stroke();
+    ctx.fillStyle = '#ffd36a';
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 ? 1.6 : 4.2, a = (i / 8) * 6.2832 + t * 0.8;
+      if (i) ctx.lineTo(ax2 + Math.cos(a) * r, ay2 + Math.sin(a) * r); else ctx.moveTo(ax2 + Math.cos(a) * r, ay2 + Math.sin(a) * r);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = LINE; ctx.lineWidth = 0.9; ctx.stroke();
 
     arm(4, q.sF, q.eF, SUIT);
     ctx.restore();

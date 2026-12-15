@@ -4,7 +4,9 @@
 
 A browser game by Aswin Vinod for [Burn The Chat](https://www.burnthechat.com/), Wildcard track. Built with [OpenUI](https://www.openui.com/).
 
-A tiny astronaut falls through a star-filled palm. The sky says **YOUR HAND IS NOT SOLID.** Cover **NOT** and the same palm, in the same place, catches them.
+A tiny astronaut falls through a star-filled palm. The sky says **YOUR HAND IS NOT SOLID.** Cover **NOT** and the same palm, in the same place, catches her.
+
+Her name is Pip. She is a courier who followed a signal for four hundred days, into an eclipse where a lonely star writes the laws of physics across the sky. It opens with a short cinematic, and Pip talks as you play (voiced, always subtitled): she teaches the first rule herself, cheers, complains, and slowly works out who has been calling.
 
 Every law in the game is an OpenUI Lang program. The official OpenUI parser reads it, the official OpenUI renderer draws the sentence, and the simulation takes its physics from the same component tree. There is no chat box and nothing to type.
 
@@ -153,6 +155,8 @@ Covering a word flips one Boolean keyed by the word's id. The rendered phrase an
 | [src/render/](src/render) | Two canvases: sky and set pieces under the law text, hands and astronaut above it. |
 | [src/audio/audio.ts](src/audio/audio.ts) | Synthesised sound. No audio files. |
 | [src/app/game.ts](src/app/game.ts) | Loop, input routing, scene changes, "Another sky". |
+| [src/story/script.ts](src/story/script.ts), [director.ts](src/story/director.ts) | Pip's 39 lines, and the pure logic that decides when she says which: once per visit, never over herself, story before chatter. |
+| [src/render/intro.ts](src/render/intro.ts) | The opening's timeline, shared by the renderer, the game and the tests. |
 | [src/audio/music.ts](src/audio/music.ts) | The recorded score (two tracks, crossfaded and looped, opening up while a law is rewritten) and a generated score used with `?synth` or when the files cannot load. |
 | [scripts/make-audio.ts](scripts/make-audio.ts) | Makes the music and sound effects in `public/audio` with ElevenLabs (`npm run audio`, needs `ELEVENLABS_API_KEY`). Run once; the files are committed and the key is never sent to the browser. |
 | [src/app/coach.ts](src/app/coach.ts) | When to show a player where a hand should go, and in which words. The place itself comes from the engine. |
@@ -176,6 +180,7 @@ Covering a word flips one Boolean keyed by the word's id. The rendered phrase an
 | `?scene=catch` (`bell`, `tide`, `clock`, `threshold`, `relay`, `ascent`, `leap`, `ending`) | Start at that chamber. |
 | `?inspect` | Open the inspector. |
 | `?mute`, `?nomusic`, `?flip` | Start muted; start without background music; start with the board mirrored. |
+| `?nointro`, `?quiet` | Skip the opening cinematic; turn Pip's lines off. `?scene=` also skips the opening. |
 | `?synth` | Use the synthesised sound effects and generated music instead of the recorded files. |
 | `?auto` | The reference player plays through the pointer path. |
 | `?sim`, `?sim=one` | The reference player plays through the hand-tracking path with synthetic hands (two hands, or one hand with locking). No camera. |

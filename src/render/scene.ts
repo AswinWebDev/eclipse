@@ -1,7 +1,8 @@
 // Two canvases: the sky and its set pieces sit under the law text; hands, the
 // astronaut and every transient effect sit above it. Everything is drawn in
 // world units (1600 x 900).
-import type { Engine, Palm } from '../game/engine.ts';
+import type { Engine, Palm, Pilot } from '../game/engine.ts';
+import { INTRO, fadeOut, handsUp, pipAt, shipAt } from './intro.ts';
 import { surfaceY } from '../game/engine.ts';
 import { PHYS } from '../game/effects.ts';
 import { edgeX, outward, type LayoutDef, type Platform } from '../game/layouts.ts';
@@ -197,6 +198,153 @@ export class SceneRenderer {
 
     this.drawBack(v, L);
     this.drawFront(v, L);
+  }
+
+  // ---------------------------------------------------------------- intro
+
+  /** The opening cinematic. `it` is seconds since it began; see intro.ts for the timeline. */
+  drawIntro(v: View, it: number): void {
+    if (v.seed !== this.seed) this.reseed(v.seed);
+    // So the first chamber starts the astronaut painter afresh.
+    this.lastEngine = null;
+    const S = INTRO.sun;
+    if (it > INTRO.words && it < INTRO.words + 0.1) this.sunPulse = 1;
+    this.sunPulse = Math.max(0, this.sunPulse - Math.max(0, v.dt) * 0.8);
+    this.drawBack(v, null);
+    const c = this.f, k = this.k, t = v.t, dt = Math.max(0, v.dt);
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, this.fg.width, this.fg.height);
+    c.setTransform(k, 0, 0, k, 0, 0);
+    const ease = (u: number): number => { const q = clamp(u, 0, 1); return q * q * (3 - 2 * q); };
+
+    // The signal: soft rings leaving the eclipsed star, the thing Pip has been following.
+    if (it > 3.2 && it < 15) {
+      c.save();
+      for (let i = 0; i < 7; i++) {
+        const age = it - 3.2 - i * 1.7;
+        if (age < 0 || age > 3) continue;
+        c.globalAlpha = 0.32 * (1 - age / 3);
+        c.strokeStyle = GOLD;
+        c.lineWidth = 2;
+        c.beginPath(); c.arc(S.x, S.y, S.r + age * 230, 0, 6.2832); c.stroke();
+      }
+      c.restore();
+    }
+
+    // The star's law writes itself across the sky.
+    if (it > INTRO.words) {
+      const text = INTRO.wordsText;
+      const n = Math.ceil(ease((it - INTRO.words) / 1.7) * text.length);
+      c.save();
+      c.font = '700 50px Cinzel, "Times New Roman", serif';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.shadowColor = 'rgba(255,205,120,0.9)';
+      c.shadowBlur = 22 * k;
+      c.fillStyle = '#ffe7b0';
+      c.globalAlpha = 1 - fadeOut(it);
+      c.fillText(text.slice(0, n), W / 2, 150);
+      c.restore();
+    }
+
+    // The capsule, then its pieces.
+    if (it < INTRO.crash) this.drawCapsule(c, shipAt(it), it);
+    else {
+      const a = it - INTRO.crash, at = shipAt(INTRO.crash);
+      if (a < 0.6) {
+        c.save();
+        c.globalAlpha = 1 - a / 0.6;
+        c.fillStyle = '#fff1d0';
+        c.shadowColor = '#ffd27a'; c.shadowBlur = 40 * k;
+        c.beginPath(); c.arc(at.x, at.y, 30 + a * 160, 0, 6.2832); c.fill();
+        c.restore();
+      }
+      if (a < 5) {
+        c.save();
+        c.globalAlpha = Math.max(0, 1 - a / 5);
+        for (let i = 0; i < 9; i++) {
+          const ang = i * 2.39 + 0.4, sp = 70 + (i % 4) * 38;
+          const x = at.x + Math.cos(ang) * sp * a, y = at.y + Math.sin(ang) * sp * a * 0.8;
+          c.save();
+          c.translate(x, y);
+          c.rotate(a * (1.5 + (i % 3)) * (i % 2 ? 1 : -1));
+          c.fillStyle = i % 3 === 0 ? '#ff6f91' : '#d9d4ee';
+          c.strokeStyle = '#0b0922';
+          c.lineWidth = 1.4;
+          const s = 5 + (i % 4) * 3;
+          c.beginPath(); c.moveTo(-s, -s * 0.6); c.lineTo(s, -s * 0.2); c.lineTo(s * 0.3, s * 0.8); c.lineTo(-s * 0.7, s * 0.4); c.closePath();
+          c.fill(); c.stroke();
+          c.restore();
+        }
+        c.restore();
+      }
+      // Pip, tumbling, then steady.
+      const p = pipAt(it);
+      const fake = {
+        x: p.x, y: p.y, vx: 0, vy: 0, mode: 'air', facing: 1, slot: -1, rel: 0.5, platformId: null, walking: false, floating: true,
+        emote: it > INTRO.hands + 1.2 ? 'look' : 'none', emoteT: 60, modeT: 60, step: null, exit: 0,
+      } as Pilot;
+      c.save();
+      // Larger than in play: this is her close-up.
+      c.translate(p.x, p.y - 36); c.rotate(p.rot); c.scale(1.6, 1.6); c.translate(-p.x, -(p.y - 36));
+      this.pilot.draw(c, fake, t, dt, { visorGlow: handsUp(it) * 0.7, visorFlash: 0, pointing: false, targetDir: 1, alpha: 1 });
+      c.restore();
+    }
+
+    // Two giant hands rise to meet her.
+    const h = handsUp(it);
+    if (h > 0.01) {
+      for (const [x, side] of [[500, -1], [1100, 1]] as const) {
+        this.hands.draw(c, uprightHand(x, 1010 - 330 * h, side, 1.9), { ...HAND_STYLES.idle, alpha: 0.9 * h }, k, t);
+      }
+    }
+
+    // Cinema bars, and the fades at both ends.
+    const bars = 74 * ease(it / 1.4) * (1 - fadeOut(it));
+    c.fillStyle = '#020109';
+    c.fillRect(0, 0, W, bars);
+    c.fillRect(0, H - bars, W, bars);
+    const black = Math.max(1 - ease(it / 1.6), fadeOut(it));
+    if (black > 0.001) { c.fillStyle = `rgba(2,1,9,${black})`; c.fillRect(0, 0, W, H); }
+  }
+
+  /** A courier's capsule with Pip at its window. */
+  private drawCapsule(c: CanvasRenderingContext2D, s: { x: number; y: number; rot: number }, it: number): void {
+    c.save();
+    c.translate(s.x, s.y);
+    c.rotate(s.rot);
+    c.scale(1.7, 1.7);
+    // Engine glow.
+    const flick = 0.75 + 0.25 * Math.sin(it * 23);
+    const eg = c.createRadialGradient(-58, 4, 0, -58, 4, 40);
+    eg.addColorStop(0, `rgba(255,170,90,${0.9 * flick})`);
+    eg.addColorStop(1, 'rgba(255,120,60,0)');
+    c.fillStyle = eg;
+    c.beginPath(); c.arc(-58, 4, 40, 0, 6.2832); c.fill();
+    c.strokeStyle = '#0b0922';
+    c.lineWidth = 2.2;
+    c.lineJoin = 'round';
+    // Fin and antenna.
+    c.fillStyle = '#ff6f91';
+    c.beginPath(); c.moveTo(-30, -14); c.lineTo(-52, -34); c.lineTo(-44, -12); c.closePath(); c.fill(); c.stroke();
+    c.beginPath(); c.moveTo(18, -22); c.lineTo(26, -40); c.stroke();
+    c.fillStyle = '#ffd36a';
+    c.beginPath(); c.arc(26, -42, 3.5, 0, 6.2832); c.fill();
+    // Body.
+    c.fillStyle = '#e4dff4';
+    c.beginPath(); c.roundRect(-50, -22, 98, 46, 23); c.fill(); c.stroke();
+    c.fillStyle = 'rgba(11,9,34,0.14)';
+    c.beginPath(); c.roundRect(-50, 8, 98, 6, 3); c.fill();
+    // Window, with a small helmet in it.
+    c.fillStyle = '#16205a';
+    c.beginPath(); c.arc(16, -2, 14, 0, 6.2832); c.fill(); c.stroke();
+    c.fillStyle = '#f4f1ea';
+    c.beginPath(); c.arc(16 + Math.sin(it * 0.7) * 2, 2, 8, 0, 6.2832); c.fill();
+    c.fillStyle = '#1b2a66';
+    c.beginPath(); c.ellipse(19 + Math.sin(it * 0.7) * 2, 1.5, 4.5, 4, 0, 0, 6.2832); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,0.6)'; c.lineWidth = 1.5;
+    c.beginPath(); c.arc(14, -5, 8, Math.PI * 1.1, Math.PI * 1.5); c.stroke();
+    c.restore();
   }
 
   // ------------------------------------------------------------ background

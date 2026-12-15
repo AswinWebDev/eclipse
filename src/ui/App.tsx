@@ -3,7 +3,6 @@ import { Renderer } from '@openuidev/react-lang';
 import { Game } from '../app/game.ts';
 import type { UIState } from '../app/store.ts';
 import { CONSTELLATIONS, type Constellation } from '../game/types.ts';
-import { getLayout } from '../game/layouts.ts';
 import { EFFECTS } from '../game/effects.ts';
 import { CHAMBERS } from '../openui/fixtures.ts';
 import { SkyContext, eclipseLibrary } from '../openui/library.tsx';
@@ -42,16 +41,15 @@ function ConstellationArt({ id }: { id: Constellation }): ReactNode {
 /**
  * The accepted program, drawn by the OpenUI Renderer into the world layer. The
  * first time a chamber opens, its OpenUI Lang streams in and the Renderer builds
- * the law from the partial program, with the source shown beside it.
+ * the law from the partial program. The source itself is shown only where it
+ * belongs: beside the rendered law in the "Another sky" picker, and in the inspector.
  */
 function LawLayer({ s }: { s: UIState }): ReactNode {
   const p = s.program;
   const ctx = useMemo(() => ({ runtime: game.runtime, flip: s.flip }), [s.flip]);
-  if (!p || s.screen === 'title') return null;
+  if (!p || s.screen === 'title' || s.screen === 'intro') return null;
   const streaming = s.reveal !== null;
   const text = streaming ? p.source.slice(0, s.reveal ?? 0) : p.source;
-  let side: 'left' | 'right' = 'left';
-  try { side = getLayout(p.scene.layoutId, s.flip).lawSide; } catch { /* the Sky view falls back the same way */ }
   return (
     <SkyContext.Provider value={ctx}>
       <div className="law-layer" data-screen={s.screen} key={s.loadNo}>
@@ -62,12 +60,6 @@ function LawLayer({ s }: { s: UIState }): ReactNode {
           publishObservability={false}
           onStateUpdate={(state) => game.store.set({ openui: state })}
         />
-        {p.origin === 'Fixture' && (streaming || s.revealShown === s.loadNo) ? (
-          <figure className="law-source" data-side={side} data-done={!streaming} aria-hidden="true">
-            <figcaption>OpenUI Lang · {p.title}</figcaption>
-            <pre>{text}{streaming ? <span className="caret" /> : null}</pre>
-          </figure>
-        ) : null}
       </div>
     </SkyContext.Provider>
   );
@@ -79,6 +71,7 @@ function Title({ s }: { s: UIState }): ReactNode {
     <div className="title-screen">
       <h1 className="wordmark">ECLIPSE</h1>
       <p className="tagline">Cover a word. Change a law. Catch them.</p>
+      <p className="logline">Pip followed a signal for four hundred days, into a star that writes its own laws. Your hands are all she has.</p>
       <div className="title-actions">
         <button className="btn primary" disabled={starting} onClick={() => void game.begin('hands')}>
           <Icon name="hand" /> {starting ? 'Starting hand tracking…' : 'Play with hands'}
@@ -97,7 +90,7 @@ function Title({ s }: { s: UIState }): ReactNode {
 }
 
 function Hud({ s }: { s: UIState }): ReactNode {
-  if (s.screen === 'title') return null;
+  if (s.screen === 'title' || s.screen === 'intro') return null;
   const hands = s.inputMode === 'hands';
   return (
     <div className="hud" role="toolbar" aria-label="Game controls">
@@ -235,6 +228,40 @@ function Candidate({ s }: { s: UIState }): ReactNode {
   );
 }
 
+/** While a chamber's law is being written: its number and name, like a chapter heading. */
+function ChapterCard({ s }: { s: UIState }): ReactNode {
+  const p = s.program;
+  if (!p || s.screen !== 'play' || s.reveal === null || p.chamber < 0) return null;
+  return (
+    <div className="chapter" key={s.loadNo} aria-hidden="true">
+      <span className="chapter-no">{ROMAN[p.chamber] ?? ''}</span>
+      <span className="chapter-name">{p.title}</span>
+    </div>
+  );
+}
+
+/** During the opening: a way out of it, by click, key or a held fingertip. */
+function IntroUI({ s }: { s: UIState }): ReactNode {
+  if (s.screen !== 'intro') return null;
+  return (
+    <div className="intro-ui">
+      <button className="world-btn ghost small" data-dwell onClick={() => game.skipIntro()}>Skip</button>
+    </div>
+  );
+}
+
+/** Pip's line, in a bubble that follows her. Always shown, so the story reads the same with the sound off. */
+function Speech({ s }: { s: UIState }): ReactNode {
+  const d = s.dialogue;
+  if (!d || s.screen === 'title' || s.picker) return null;
+  return (
+    <div className="speech" key={d.n} style={{ ['--read' as string]: `${Math.max(0.8, d.seconds * 0.75)}s` }} aria-hidden="true">
+      <span className="speech-name">Pip</span>
+      <span className="speech-text">{d.text}</span>
+    </div>
+  );
+}
+
 /** The words that go with the faint guide palm: where a hand is wanted, just above its fingertips. */
 function Coach({ s }: { s: UIState }): ReactNode {
   const c = s.coach;
@@ -292,6 +319,9 @@ export function App(): ReactNode {
             <Interlude s={s} />
             <Picker s={s} />
             <Coach s={s} />
+            <Speech s={s} />
+            <IntroUI s={s} />
+            <ChapterCard s={s} />
             <Tracking s={s} />
             <Credits s={s} />
           </div>

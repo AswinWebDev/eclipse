@@ -14,7 +14,10 @@ import { CHAMBERS, REPLAYS } from '../openui/fixtures.ts';
 import { validateProgram, type AcceptedProgram, type ProgramResult } from '../openui/validate.ts';
 import { eventLine, sceneLine } from './announce.ts';
 import { coachCue, looksOneHanded, sameCue, type CoachCue } from './coach.ts';
-import { SceneRenderer, type HandView } from '../render/scene.ts';
+import { StoryDirector } from '../story/director.ts';
+import { LINE, subtitle } from '../story/script.ts';
+import { SceneRenderer, type HandView, type View } from '../render/scene.ts';
+import { INTRO, pipAt } from '../render/intro.ts';
 import { fetchStatus, streamSky } from './generate.ts';
 import { IDLE_GEN, Store, type Origin, type ProgramInfo, type UIState } from './store.ts';
 
@@ -105,6 +108,16 @@ export class Game {
   private revealN: number | null = null;
   /** Chambers whose program has already been streamed this session; they appear at once after that. */
   private revealed = new Set<string>();
+  readonly story = new StoryDirector();
+  private dialogueN = 0;
+  private dialogueEnd = -1;
+  private coachSince = -1;
+  /** Seconds into the opening cinematic, or -1 when it is not playing. */
+  private introT = -1;
+  private introSaid = new Set<string>();
+  private introSeen = false;
+  /** Development: ?quiet turns Pip's lines off. */
+  private storyOn = !params.has('quiet');
   private ro: ResizeObserver | null = null;
 
   constructor() {
@@ -114,7 +127,7 @@ export class Game {
       gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, sound: !params.has('mute'), music: !params.has('nomusic'), reducedMotion: reduced, flip: params.has('flip'),
       inspector: params.has('inspect'), oneHand: false, solved: [], live: null,
       debug: { tick: 0, frame: 0, fps: 60, pilot: '', flags: null, covered: {}, activeTarget: null, hands: 0, palms: 0, trackFps: 0, misses: 0 },
-      openui: {}, notice: null, hintSeen: false, loadNo: 0, suggestOneHand: false, coach: null, reveal: null, revealShown: -1, announce: [],
+      openui: {}, notice: null, hintSeen: false, loadNo: 0, suggestOneHand: false, coach: null, reveal: null, dialogue: null, announce: [],
     });
     this.camera = new CameraHands(() => this.store.set({ camera: this.camera.state, cameraMessage: this.camera.message }));
     const make = (preview: boolean): LawRuntime => ({
@@ -191,6 +204,7 @@ export class Game {
   private onKey = (ev: KeyboardEvent): void => {
     const tag = (ev.target as HTMLElement | null)?.tagName;
     if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+    if (this.store.get().screen === 'intro' && (ev.key === ' ' || ev.key === 'Enter' || ev.key === 'Escape')) { ev.preventDefault(); this.skipIntro(); return; }
     if (ev.key === 'i' || ev.key === 'I') this.store.set((s) => ({ inspector: !s.inspector }));
     else if (ev.key === 'r' || ev.key === 'R') this.restart();
     else if (ev.key === 'm' || ev.key === 'M') this.setSound(!this.store.get().sound);
@@ -237,10 +251,39 @@ export class Game {
       this.store.set({ inputMode: 'pointer', notice: null });
     }
     if (this.pointer) this.pointer.active = mode === 'pointer';
-    if (this.store.get().screen !== 'play') {
+    const from = this.store.get().screen;
+    if (from === 'title' && this.wantsIntro()) this.startIntro();
+    else if (from !== 'play' && from !== 'intro') {
       this.store.set({ screen: 'play' });
       this.showChamber(this.startChamber(), false);
     }
+  }
+
+  // ---- the opening ---------------------------------------------------------
+
+  /** The opening plays once per visit, unless a test or a link asks to start somewhere else. */
+  private wantsIntro(): boolean {
+    return !this.introSeen && !this.auto && !params.has('scene') && !params.has('nointro');
+  }
+
+  private startIntro(): void {
+    this.introT = 0;
+    this.introSaid.clear();
+    this.audio.setMood('arch');
+    this.store.set({ screen: 'intro', dialogue: null });
+  }
+
+  /** Skip button, or Space, Enter or Escape during the opening. */
+  skipIntro(): void {
+    if (this.store.get().screen === 'intro') this.endIntro();
+  }
+
+  private endIntro(): void {
+    this.introSeen = true;
+    this.introT = -1;
+    this.audio.hush();
+    this.store.set({ screen: 'play', dialogue: null });
+    this.showChamber(this.startChamber(), false);
   }
 
   /** Camera off: release the device and carry on with the pointer. */
@@ -453,13 +496,15 @@ export class Game {
     const stream = info.origin === 'Fixture' && st.screen === 'play' && !this.revealed.has(acc.sceneId);
     if (stream) this.revealed.add(acc.sceneId);
     this.revealN = stream ? 0 : null;
+    this.story.load(info.chamber >= 0 ? CHAMBERS[info.chamber].id : null, this.t);
+    this.dialogueEnd = -1;
     this.audio.setDrone(acc.scene.goal.type === 'escape' ? 0.55 : 1);
     // Each kind of place has its own key; a new law over the same place keeps it.
     this.audio.setMood(this.engine.layout.base);
     this.audio.setTension(false);
     this.store.set({
       program: { ...acc, seed, ...info, source: acc.source, scene: acc.scene, tree: acc.tree, ids: acc.ids, sceneId: acc.sceneId, solveTicks: acc.solveTicks },
-      interlude: null, gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, loadNo: st.loadNo + 1, coach: null, reveal: this.revealN, revealShown: stream ? st.loadNo + 1 : -1,
+      interlude: null, gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, loadNo: st.loadNo + 1, coach: null, reveal: this.revealN, dialogue: null,
     });
     if (this.store.get().screen === 'play') this.say(sceneLine(info.title, acc.scene));
   }
@@ -549,6 +594,13 @@ export class Game {
       if (this.autoT <= 0) this.onward();
     }
 
+    // The opening: Pip's lines on cue, then the first chamber.
+    if (st.screen === 'intro' && this.introT >= 0) {
+      this.introT += dt;
+      for (const l of INTRO.lines) if (this.introT >= l.at && !this.introSaid.has(l.id)) { this.introSaid.add(l.id); this.speak(l.id); }
+      if (this.introT >= INTRO.length) this.endIntro();
+    }
+
     // The chamber's program streams in at about 110 characters a second, taking at most 1.8 s.
     if (this.revealN !== null && this.wipe.phase !== 'out') {
       const total = st.program?.source.length ?? 0;
@@ -562,6 +614,7 @@ export class Game {
     let n = 0;
     while (this.acc >= DT - 1e-9 && n < 5) { this.tick(); this.acc -= DT; n++; }
     if (n === 5) this.acc = 0; // capped catch-up after a long frame
+    this.direct();
   }
 
   private sampleHands(st: UIState): Hand[] {
@@ -660,7 +713,7 @@ export class Game {
     const hands = this.sampleHands(st);
     this.hands = hands;
     if (st.inputMode === 'hands' && st.screen !== 'title') this.updateDwell(hands);
-    const blocked = st.screen === 'title' || !e || this.wipe.phase !== 'none' || st.picker || this.revealN !== null;
+    const blocked = st.screen === 'title' || st.screen === 'intro' || !e || this.wipe.phase !== 'none' || st.picker || this.revealN !== null;
     if (blocked) {
       // The title keeps the astronaut adrift; nothing else moves.
       if (e && st.screen === 'title') e.step({ palms: [], covered: {} });
@@ -716,6 +769,43 @@ export class Game {
     if (sameCue(cue, st.coach)) return;
     this.store.set({ coach: cue });
     if (cue) this.say(`${cue.text}: ${cue.y < 450 ? 'beside' : 'below'} the astronaut.`);
+  }
+
+  /** Lets the story director speak, and clears a finished line. Runs in game time, so it also runs under `advance`. */
+  private direct(): void {
+    const st = this.store.get(), e = this.engine;
+    if (st.dialogue && this.t >= this.dialogueEnd) this.store.set({ dialogue: null });
+    // Her last lines may run on over the closing card.
+    if (!e || (st.screen !== 'play' && st.screen !== 'credits') || !this.storyOn) return;
+    this.coachSince = st.coach ? (this.coachSince < 0 ? this.t : this.coachSince) : -1;
+    const id = this.story.tick({
+      t: this.t, pilotMode: e.pilot.mode, pilotModeT: e.pilot.modeT, covered: Object.values(e.covered).some(Boolean),
+      lost: st.tracking.lost, coach: this.coachSince < 0 ? 0 : this.t - this.coachSince,
+    });
+    if (id) this.speak(id);
+  }
+
+  /** Puts Pip's bubble above her, or below her when she is near the top, where it would cover her and the law. */
+  private placeBubble(x: number, y: number): void {
+    const ui = this.els?.ui;
+    if (!ui) return;
+    ui.style.setProperty('--pip-x', x.toFixed(1));
+    ui.style.setProperty('--pip-y', y.toFixed(1));
+    const below = y < 330 ? 'true' : 'false';
+    if (ui.dataset.pipBelow !== below) ui.dataset.pipBelow = below;
+  }
+
+  private speak(id: string): void {
+    const line = LINE[id];
+    if (!line) return;
+    const text = subtitle(line);
+    // Long enough to read even with the sound off.
+    const seconds = Math.max(this.audio.voiceLength(id) ?? 0, 1.4 + text.length * 0.055);
+    this.audio.speak(id);
+    this.dialogueEnd = this.t + seconds + 0.9;
+    this.story.hold(this.t + seconds + 0.5);
+    this.store.set({ dialogue: { n: ++this.dialogueN, id, text, seconds } });
+    this.say(`Pip: ${text}`);
   }
 
   private slotFor(id: number, e: Engine): number {
@@ -818,6 +908,7 @@ export class Game {
   private onEvents(events: EngineEvent[], e: Engine): void {
     this.renderer?.onEvents(events, e);
     for (const ev of events) {
+      this.story.event(ev, this.t);
       this.say(eventLine(ev, e.scene));
       switch (ev.type) {
         case 'law_on': case 'law_off':
@@ -895,13 +986,23 @@ export class Game {
       }
     }
     const targets = this.measureTargets().map((t) => ({ ...t, covered: this.coveredCache[t.id] === true }));
-    this.renderer?.draw({
+    const view: View = {
       t: this.t, dt, engine: e, hands: views, targets, reducedMotion: st.reducedMotion,
       wipe: easeInOut(this.wipe.u), hint: this.hint, lost: st.tracking.lost || st.tracking.countdown > 0, guide: st.coach,
       credits: this.credits, seed: st.program?.seed ?? 1,
-    });
+    };
+    if (st.screen === 'intro' && this.introT >= 0) {
+      this.renderer?.drawIntro({ ...view, engine: null, hands: [], targets: [], guide: null, lost: false, wipe: 0 }, this.introT);
+      // The bubble hangs over the capsule, then over Pip.
+      const p = pipAt(this.introT);
+      this.placeBubble(p.x, p.inShip ? p.y - 10 : p.y - 30);
+      return;
+    }
+    this.renderer?.draw(view);
     // The word and the astronaut's visor pulse together.
     this.els?.world.style.setProperty('--pulse', String(Math.max(0, Math.sin(this.t * 3.2)) ** 3));
+    // Pip's speech bubble follows her.
+    if (e && this.els && st.dialogue) this.placeBubble(e.pilot.x, e.pilot.y);
   }
 
   private publishDebug(): void {

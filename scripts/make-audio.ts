@@ -4,18 +4,26 @@
 //
 //   npm run audio              generate every file that does not exist yet
 //   npm run audio -- bell      (re)generate only the named files
+//   npm run audio -- voice     generate Pip's missing voice lines (voice/<id>.mp3)
 //
 // Prints the credits each file used, read from the account before and after.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import '../server/env.ts';
+import { LINES, VOICE } from '../src/story/script.ts';
 
 const API = 'https://api.elevenlabs.io/v1';
 const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'audio');
 
 interface Sfx { kind: 'sfx'; text: string; seconds: number; influence?: number; loop?: boolean }
 interface Track { kind: 'music'; prompt: string; seconds: number }
+interface Voice { kind: 'voice'; text: string; seconds: number }
+
+/** Pip's lines, from src/story/script.ts. `seconds` is only a size estimate for the checks. */
+export const VOICES: Record<string, Voice> = Object.fromEntries(
+  LINES.map((l) => [`voice/${l.id}`, { kind: 'voice' as const, text: l.tts, seconds: Math.max(1, l.tts.length / 18) }]),
+);
 
 /** Every recorded sound. The game falls back to its synthesised version of any file that is missing. */
 export const AUDIO: Record<string, Sfx | Track> = {
@@ -55,11 +63,15 @@ async function credits(key: string): Promise<number | null> {
   } catch { return null; }
 }
 
-async function make(name: string, spec: Sfx | Track, key: string): Promise<Buffer> {
-  const url = spec.kind === 'sfx' ? `${API}/sound-generation?output_format=mp3_44100_128` : `${API}/music?output_format=mp3_44100_128`;
+async function make(name: string, spec: Sfx | Track | Voice, key: string): Promise<Buffer> {
+  const url = spec.kind === 'sfx' ? `${API}/sound-generation?output_format=mp3_44100_128`
+    : spec.kind === 'music' ? `${API}/music?output_format=mp3_44100_128`
+    : `${API}/text-to-speech/${VOICE.id}?output_format=mp3_44100_128`;
   const body = spec.kind === 'sfx'
     ? { text: spec.text, duration_seconds: spec.seconds, prompt_influence: spec.influence ?? 0.4, loop: spec.loop ?? false, model_id: 'eleven_text_to_sound_v2' }
-    : { prompt: spec.prompt, music_length_ms: Math.round(spec.seconds * 1000), force_instrumental: true, model_id: 'music_v1' };
+    : spec.kind === 'music'
+      ? { prompt: spec.prompt, music_length_ms: Math.round(spec.seconds * 1000), force_instrumental: true, model_id: 'music_v1' }
+      : { text: spec.text, model_id: VOICE.model, voice_settings: { stability: 0.5 } };
   const r = await fetch(url, { method: 'POST', headers: { 'xi-api-key': key, 'content-type': 'application/json', accept: 'audio/mpeg' }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`${name}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`);
   return Buffer.from(await r.arrayBuffer());
@@ -68,16 +80,20 @@ async function make(name: string, spec: Sfx | Track, key: string): Promise<Buffe
 async function main(): Promise<void> {
   const key = (process.env.ELEVENLABS_API_KEY ?? '').trim();
   if (!key) { console.error('Set ELEVENLABS_API_KEY in .env.local first.'); process.exit(1); }
-  mkdirSync(OUT, { recursive: true });
-  const only = process.argv.slice(2);
-  const names = only.length ? only : Object.keys(AUDIO).filter((n) => !existsSync(join(OUT, `${n}.mp3`)));
-  for (const n of names) if (!AUDIO[n]) { console.error(`Unknown sound "${n}". Known: ${Object.keys(AUDIO).join(', ')}`); process.exit(1); }
+  mkdirSync(join(OUT, 'voice'), { recursive: true });
+  const ALL: Record<string, Sfx | Track | Voice> = { ...AUDIO, ...VOICES };
+  const missing = (n: string): boolean => !existsSync(join(OUT, `${n}.mp3`));
+  const args = process.argv.slice(2);
+  const names = !args.length ? Object.keys(ALL).filter(missing)
+    : args.flatMap((a) => (a === 'voice' ? Object.keys(VOICES).filter(missing) : [ALL[a] ? a : ALL[`voice/${a}`] ? `voice/${a}` : a]));
+  for (const n of names) if (!ALL[n]) { console.error(`Unknown sound "${n}". Known: ${Object.keys(ALL).join(', ')}`); process.exit(1); }
   if (!names.length) { console.log('Every file already exists. Name one to make it again.'); return; }
   let before = await credits(key);
   for (const n of names) {
-    const spec = AUDIO[n];
+    const spec = ALL[n];
     const t0 = Date.now();
-    const audio = await make(n, spec, key);
+    let audio: Buffer;
+    try { audio = await make(n, spec, key); } catch (err) { console.error(String((err as Error).message)); continue; }
     writeFileSync(join(OUT, `${n}.mp3`), audio);
     const after = await credits(key);
     const used = before != null && after != null ? after - before : null;
