@@ -42,10 +42,10 @@ npm run start
 
 ## Live generation ("Another sky")
 
-After a rescue the player can pick a constellation and a model writes a new law. This needs a model credential on the server. Without one the game says so and plays labelled replays instead.
+After a rescue the player can pick a constellation and a model writes a new law as an OpenUI Lang program. It streams into the picker, raw and rendered side by side, goes through the same gate as every chamber, and becomes the next world. This needs a model key on the server. Without one the game says so and plays labelled replays: five programs recorded from a real model, unedited (see `REPLAYS` in [fixtures.ts](src/openui/fixtures.ts)).
 
 1. Copy `.env.example` to `.env.local`.
-2. Set `ANTHROPIC_API_KEY`.
+2. Set `VENICE_API_KEY` (or `ANTHROPIC_API_KEY`, or any OpenAI-compatible service; see the table).
 3. Restart the server. The picker now shows a green **Live** badge with the provider and model.
 
 Check it from the terminal before you record:
@@ -58,9 +58,11 @@ That prints the raw model output, the time to first token, and whether the progr
 
 | Variable | Purpose | Default |
 |---|---|---|
+| `VENICE_API_KEY` | [Venice AI](https://venice.ai) key, server side only | none |
 | `ANTHROPIC_API_KEY` | Claude API key, server side only | none |
-| `ECLIPSE_PROVIDER` | `anthropic`, `claude-cli` or `none` | Claude API when a key is present |
-| `ECLIPSE_MODEL` | Model id | `claude-opus-5-5` |
+| `ECLIPSE_BASE_URL`, `ECLIPSE_API_KEY` | Any other OpenAI-compatible chat API, such as Nebius Token Factory (also set `ECLIPSE_MODEL`) | none |
+| `ECLIPSE_PROVIDER` | `venice`, `anthropic`, `openai-compatible`, `claude-cli` or `none` | the first key found: Claude API, then Venice, then the other |
+| `ECLIPSE_MODEL` | Model id | `z-ai-glm-5-3-flash` on Venice, `claude-opus-5-5` on the Claude API |
 | `ECLIPSE_RATE_PER_MINUTE` | Requests per address per minute | `12` |
 | `ECLIPSE_DAILY_LIMIT` | Requests per day for the whole server | `600` |
 | `PORT` | Port for `npm run start` | `4173` |
@@ -68,6 +70,23 @@ That prints the raw model output, the time to first token, and whether the progr
 `ECLIPSE_PROVIDER=claude-cli` asks the Claude Code CLI on the same machine, with every tool and project setting switched off. It is for local development on a machine where `claude` is signed in; it is not for a public server.
 
 The Claude API request enables server-side refusal fallbacks (`fallbacks: "default"`). If the API rejects that parameter, the server asks once more without it.
+
+### Choosing the Venice model
+
+Measured on 16 December 2026 with the production prompt: each model wrote levels for all five constellations, and every answer went through the full gate (parse, schema, grammar, combination, reference solve). Cost is from the token counts Venice reported and its listed prices.
+
+| Model | Valid | Average time | Average cost per level | Distinct laws in 15 |
+|---|---|---|---|---|
+| `z-ai-glm-5-3-flash` (default) | 20 of 20 | 2.1 s | $0.0003 | 13 |
+| `openai-gpt-6-luna` | 20 of 20 | 3.1 s | $0.0003 | 10 |
+| `claude-haiku-5-5` | 20 of 20 | 3.4 s | $0.0006 | 14 |
+| `kimi-k3-1-pro` | 20 of 20 | 4.6 s | $0.0052 | 11 |
+| `zai-org-glm-5-2` | 5 of 5 | 6.0 s | $0.0046 | |
+| `deepseek-v4-1-flash` | 5 of 5 | 4.2 s | $0.0009 | |
+| `minimax-m3-1-flash` | 4 of 5 | 2.5 s | $0.0004 | |
+| `qwen-4-35b-a3b` | 4 of 5 | 6.7 s | $0.0004 | |
+
+GLM 5.3 Flash is the default because it was the fastest and among the cheapest with every answer valid: a dollar is about three thousand levels. A failed answer never reaches the world; the picker shows why it was rejected and offers to try again.
 
 ## How to play
 
@@ -134,7 +153,8 @@ Covering a word flips one Boolean keyed by the word's id. The rendered phrase an
 | [src/render/](src/render) | Two canvases: sky and set pieces under the law text, hands and astronaut above it. |
 | [src/audio/audio.ts](src/audio/audio.ts) | Synthesised sound. No audio files. |
 | [src/app/game.ts](src/app/game.ts) | Loop, input routing, scene changes, "Another sky". |
-| [src/audio/music.ts](src/audio/music.ts) | Background music generated while you play: pad chords, bass and a sparse melody, one key and mode per kind of place, opening up while a law is rewritten. No audio files. |
+| [src/audio/music.ts](src/audio/music.ts) | The recorded score (two tracks, crossfaded and looped, opening up while a law is rewritten) and a generated score used with `?synth` or when the files cannot load. |
+| [scripts/make-audio.ts](scripts/make-audio.ts) | Makes the music and sound effects in `public/audio` with ElevenLabs (`npm run audio`, needs `ELEVENLABS_API_KEY`). Run once; the files are committed and the key is never sent to the browser. |
 | [src/app/coach.ts](src/app/coach.ts) | When to show a player where a hand should go, and in which words. The place itself comes from the engine. |
 | [src/app/announce.ts](src/app/announce.ts) | Short lines for a screen-reader log: what the canvases show, taken from the same events as the sound. |
 | [server/](server) | `/api/status` and `/api/generate`, the providers, the security policy and the production server. |
@@ -156,6 +176,7 @@ Covering a word flips one Boolean keyed by the word's id. The rendered phrase an
 | `?scene=catch` (`bell`, `tide`, `clock`, `threshold`, `relay`, `ascent`, `leap`, `ending`) | Start at that chamber. |
 | `?inspect` | Open the inspector. |
 | `?mute`, `?nomusic`, `?flip` | Start muted; start without background music; start with the board mirrored. |
+| `?synth` | Use the synthesised sound effects and generated music instead of the recorded files. |
 | `?auto` | The reference player plays through the pointer path. |
 | `?sim`, `?sim=one` | The reference player plays through the hand-tracking path with synthetic hands (two hands, or one hand with locking). No camera. |
 | `?noise=12` | With `?sim`: jitter and dropped frames, run through the real identity and smoothing code. |

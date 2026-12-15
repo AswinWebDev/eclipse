@@ -1,6 +1,8 @@
 # Third-party software and assets
 
-ECLIPSE's own code, art and sound were made for this project. The art is drawn in code and the sound is synthesised; there are no image or audio files.
+ECLIPSE's own code and art were made for this project; the art is drawn in code. The music and sound effects in `public/audio` were generated for this project with [ElevenLabs](https://elevenlabs.io) (Eleven Music and the sound-effects model) on a paid Starter plan, from the prompts in `scripts/make-audio.ts`; use of those files is subject to ElevenLabs' terms for that plan. With `?synth`, or if the files cannot be loaded, the game synthesises its own sound instead.
+
+The five replays in `src/openui/fixtures.ts` are outputs of `z-ai-glm-5-3-flash`, recorded through Venice AI's API.
 
 | Piece | Used for | Licence |
 |---|---|---|

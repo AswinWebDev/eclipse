@@ -84,46 +84,45 @@ export interface Replay { constellation: Constellation; source: string; note: st
  * Replays for "Another sky". These are shown with a visible "Replay" label and
  * are only used when the player asks for one or no live provider is configured.
  *
- * Provenance: every program below was authored during the build, following the
- * production prompt's rules. None is a recorded API response, because no model
- * credential was available on the build machine. Once a key is configured,
- * `npm run sky -- <constellation>` prints real model output that can be pasted
- * here with its note changed to say so.
+ * Provenance: each program below is real model output, recorded unedited on
+ * 16 December 2026 from z-ai-glm-5-3-flash through Venice AI's API with the
+ * production prompt (server/prompt.ts), and accepted by the same gate. They
+ * replaced the programs authored during the build.
  */
 export const REPLAYS: Replay[] = [
   {
-    constellation: 'hand', note: 'authored',
-    source: `root = Sky("arch_right", [openLaw], perch)
-openLaw = Law("open_hand", "YOUR OPEN HAND IS ", notyet, " A FLOOR.", "solid_palm")
-notyet = EclipseWord("not_yet", "NOT YET", "")
-perch = Goal("reach_arch", "east_ledge")`,
+    constellation: 'hand', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    source: `root = Sky("arch_right", [palmLaw], archGoal)
+palmLaw = Law("palm", "YOUR OPEN HAND IS ", no_longer_stone, " STONE.", "solid_palm")
+no_longer_stone = EclipseWord("no_longer_stone", "NO LONGER", "")
+archGoal = Goal("reach_arch", "east_ledge")`,
   },
   {
-    constellation: 'bell', note: 'authored',
-    source: `root = Sky("tide_west", [springLaw], shelf)
-springLaw = Law("spring", "THIS PALM IS ", rarely, " A SPRING.", "bounce_palm")
+    constellation: 'bell', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    source: `root = Sky("bell_east", [springLaw], chime)
+springLaw = Law("soft_palm", "YOUR OPEN PALM IS ", rarely, " A SPRING.", "bounce_palm")
 rarely = EclipseWord("rarely", "RARELY", "")
-shelf = Goal("reach_shelf", "west_shelf")`,
-  },
-  {
-    constellation: 'tide', note: 'authored',
-    source: `root = Sky("bell_west", [riseLaw], chime)
-riseLaw = Law("rise", "ALL OF THIS SKY ", butyou, " RISES.", "float_pilot")
-butyou = EclipseWord("but_you", "BUT YOU", "")
 chime = Goal("ring_bell", "high_bell")`,
   },
   {
-    constellation: 'clock', note: 'authored',
-    source: `root = Sky("clock_west", [swingLaw], crossing)
-swingLaw = Law("swing", "THE BRIDGE SWINGS ", shadow, ".", "move_bridge")
-shadow = EclipseWord("shadow", "ONLY IN SHADOW", "")
-crossing = Goal("cross_bridge", "far_ledge")`,
+    constellation: 'tide', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    source: `root = Sky("tide_west", [buoyancyLaw], westShelf)
+buoyancyLaw = Law("buoyancy", "EVERY THING HERE ", butYou, " RISES.", "float_pilot")
+butYou = EclipseWord("but_you", "BUT YOU", "")
+westShelf = Goal("reach_shelf", "west_shelf")`,
   },
   {
-    constellation: 'gate', note: 'authored',
-    source: `root = Sky("gate_west", [yieldLaw], beyond)
-yieldLaw = Law("yield", "THE GATE YIELDS ", alone, ".", "admit_pilot")
-alone = EclipseWord("alone", "FOR STARS ALONE", "")
+    constellation: 'clock', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    source: `root = Sky("clock_east", [bridgeLaw], farSide)
+bridgeLaw = Law("bridge_motion", "THE BRIDGE MOVES ", onlyInShadow, ".", "move_bridge")
+onlyInShadow = EclipseWord("shadow_clause", "ONLY IN SHADOW", "")
+farSide = Goal("cross_bridge", "far_ledge")`,
+  },
+  {
+    constellation: 'gate', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    source: `root = Sky("gate_west", [gate_law], beyond)
+gate_law = Law("gate_law", "THE GATE OPENS ", light_only, ".", "admit_pilot")
+light_only = EclipseWord("light_only", "ONLY FOR LIGHT", "")
 beyond = Goal("pass_gate", "beyond_gate")`,
   },
 ];

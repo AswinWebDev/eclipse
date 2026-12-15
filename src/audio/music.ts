@@ -99,7 +99,145 @@ export function nextMelody(notes: number[], last: number, r: () => number): numb
 
 export type MusicCue = 'law_on' | 'catch' | 'miss' | 'win';
 
-export class Music {
+/** What the audio engine needs from a score, generated or recorded. */
+export interface Score {
+  start(): void;
+  setEnabled(on: boolean): void;
+  setMood(name: MoodName): void;
+  setTension(on: boolean): void;
+  cue(c: MusicCue): void;
+}
+
+/** The recorded track for a place: the ending and the credits have their own. */
+export function trackFor(mood: MoodName): 'journey' | 'ending' {
+  return mood === 'collapse' || mood === 'credits' ? 'ending' : 'journey';
+}
+
+/**
+ * Where a recorded clip really starts, and the gain that brings it to a target
+ * loudness without letting its peak pass 0.95. Pure, so it is tested.
+ */
+export function levelClip(data: Float32Array, rate: number, targetRmsDb: number): { offset: number; gain: number } {
+  let peak = 0;
+  for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
+  if (peak < 1e-5) return { offset: 0, gain: 1 };
+  const gate = Math.max(peak * 0.05, 0.003);
+  let start = 0;
+  while (start < data.length && Math.abs(data[start]) < gate) start++;
+  start = Math.max(0, start - Math.round(rate * 0.004));
+  let sum = 0;
+  for (let i = start; i < data.length; i++) sum += data[i] * data[i];
+  const rms = Math.sqrt(sum / Math.max(1, data.length - start));
+  const rmsDb = 20 * Math.log10(Math.max(rms, 1e-6));
+  const gain = Math.min(10 ** ((targetRmsDb - rmsDb) / 20), 0.95 / peak);
+  return { offset: start / rate, gain };
+}
+
+/**
+ * The recorded score (made with ElevenLabs, see scripts/make-audio.ts): one bed
+ * for the journey and one for the ending, looped with a crossfade. It reacts
+ * the way the generated score does: a covered word opens its filter, a miss
+ * muffles it for a moment.
+ */
+export class RecordedScore implements Score {
+  private ctx: AudioContext;
+  private out: GainNode;
+  private filter: BiquadFilterNode;
+  private tracks = new Map<'journey' | 'ending', { buffer: AudioBuffer; offset: number; gain: number }>();
+  private playing: { name: 'journey' | 'ending'; src: AudioBufferSourceNode; env: GainNode } | null = null;
+  private want: 'journey' | 'ending' = 'journey';
+  private on = true;
+  private started = false;
+  private tension = false;
+  private timer = 0;
+
+  constructor(ctx: AudioContext, destination: AudioNode) {
+    this.ctx = ctx;
+    this.filter = ctx.createBiquadFilter();
+    this.filter.type = 'lowpass';
+    this.filter.frequency.value = 4200;
+    this.filter.Q.value = 0.5;
+    this.out = ctx.createGain();
+    this.out.gain.value = 0;
+    this.out.connect(this.filter).connect(destination);
+  }
+
+  /** Fetches and levels both tracks. False when either cannot be loaded, so the caller can fall back. */
+  async load(base = '/audio'): Promise<boolean> {
+    try {
+      for (const name of ['journey', 'ending'] as const) {
+        const r = await fetch(`${base}/${name}.mp3`);
+        if (!r.ok) return false;
+        const buffer = await this.ctx.decodeAudioData(await r.arrayBuffer());
+        const { offset, gain } = levelClip(buffer.getChannelData(0), buffer.sampleRate, -27);
+        this.tracks.set(name, { buffer, offset, gain });
+      }
+    } catch { return false; }
+    if (this.started) this.play(this.want, this.ctx.currentTime + 0.1);
+    return true;
+  }
+
+  start(): void {
+    this.started = true;
+    this.out.gain.setTargetAtTime(this.on ? 1 : 0, this.ctx.currentTime, 1.2);
+    if (!this.playing && this.tracks.size) this.play(this.want, this.ctx.currentTime + 0.1);
+  }
+
+  setEnabled(on: boolean): void {
+    this.on = on;
+    this.out.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, on ? 1.2 : 0.3);
+  }
+
+  setMood(name: MoodName): void {
+    this.want = trackFor(name);
+    if (this.started && this.playing && this.playing.name !== this.want) this.play(this.want, this.ctx.currentTime + 0.05);
+  }
+
+  setTension(on: boolean): void {
+    if (on === this.tension) return;
+    this.tension = on;
+    this.filter.frequency.setTargetAtTime(on ? 16000 : 4200, this.ctx.currentTime, 0.7);
+  }
+
+  cue(c: MusicCue): void {
+    if (c !== 'miss') return;
+    const t = this.ctx.currentTime, back = this.tension ? 16000 : 4200;
+    this.filter.frequency.setTargetAtTime(700, t, 0.12);
+    this.filter.frequency.setTargetAtTime(back, t + 1.2, 0.8);
+  }
+
+  /** Starts a track at `when`, fading out whatever was playing, and queues its own loop. */
+  private play(name: 'journey' | 'ending', when: number): void {
+    const track = this.tracks.get(name);
+    if (!track) return;
+    const XFADE = 4;
+    const ctx = this.ctx;
+    if (this.playing) {
+      const old = this.playing;
+      old.env.gain.cancelScheduledValues(when);
+      old.env.gain.setValueAtTime(old.env.gain.value, when);
+      old.env.gain.linearRampToValueAtTime(0.0001, when + XFADE);
+      old.src.stop(when + XFADE + 0.1);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = track.buffer;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, when);
+    env.gain.linearRampToValueAtTime(track.gain, when + XFADE);
+    src.connect(env).connect(this.out);
+    src.start(when, track.offset);
+    this.playing = { name, src, env };
+    // Crossfade into the start of the same track a few seconds before it ends.
+    const length = track.buffer.duration - track.offset;
+    const next = when + Math.max(XFADE * 2, length - XFADE);
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => {
+      if (this.playing?.src === src) this.play(this.want, Math.max(ctx.currentTime + 0.05, next));
+    }, Math.max(0, (next - ctx.currentTime - 1.5) * 1000));
+  }
+}
+
+export class Music implements Score {
   private ctx: AudioContext;
   private out: GainNode;
   private padFilter: BiquadFilterNode;
@@ -209,7 +347,8 @@ export class Music {
   }
 
   /** A new place: the new key starts on the next chord change, under the old pad's release. */
-  setMood(mood: Mood): void {
+  setMood(name: MoodName): void {
+    const mood = MOODS[name];
     if (mood === this.mood && !this.nextMood) return;
     this.nextMood = mood;
   }

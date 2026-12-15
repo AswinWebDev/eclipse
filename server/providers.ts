@@ -5,12 +5,18 @@
 //               or another credential the SDK resolves)
 //   claude-cli  the locally installed Claude Code CLI in print mode, for
 //               development on a machine that is signed in but has no API key
+//   venice      Venice AI's OpenAI-compatible API (needs VENICE_API_KEY)
+//   openai-compatible
+//               any other OpenAI-compatible chat API, such as Nebius Token
+//               Factory (needs ECLIPSE_BASE_URL and ECLIPSE_API_KEY)
 //   none        no live model; the game offers labelled replays instead
 import { spawn } from 'node:child_process';
 import Anthropic from '@anthropic-ai/sdk';
 
 export interface StreamArgs { system: string; user: string; signal: AbortSignal; onText: (delta: string) => void }
-export interface Provider { id: string; model: string; stream(args: StreamArgs): Promise<void> }
+/** Tokens used by one request, when the API reports them. */
+export interface Usage { input: number; output: number; reasoning?: number }
+export interface Provider { id: string; model: string; stream(args: StreamArgs): Promise<Usage | void> }
 export interface ProviderStatus { available: boolean; provider: string; model: string; reason: string }
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -135,15 +141,110 @@ function cliProvider(): Provider {
   };
 }
 
+export const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
+/** Chosen by measurement: see "Choosing the Venice model" in the README. */
+export const VENICE_DEFAULT_MODEL = 'z-ai-glm-5-3-flash';
+
+/**
+ * Any OpenAI-compatible Chat Completions API, streamed. Venice is the default;
+ * another service is used by setting its base URL and key.
+ */
+export function compatibleProvider(opts: { id: string; baseUrl: string; key: string; model: string; venice: boolean }): Provider {
+  const { id, baseUrl, key, model, venice } = opts;
+  return {
+    id,
+    model,
+    async stream({ system, user, signal, onText }) {
+      const body: Record<string, unknown> = {
+        model,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        stream: true,
+        stream_options: { include_usage: true },
+        // Visible output plus any reasoning. A program is four short lines.
+        max_completion_tokens: 4000,
+        reasoning_effort: 'low',
+      };
+      // Venice adds a system prompt of its own unless told not to, and can strip reasoning from the text.
+      if (venice) body.venice_parameters = { include_venice_system_prompt: false, strip_thinking_response: true };
+      let res: Response;
+      try {
+        res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST', signal,
+          headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'text/event-stream' },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (signal.aborted) return;
+        throw new Error('The server could not reach the model.', { cause: err });
+      }
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => '')).slice(0, 200);
+        if (res.status === 401 || res.status === 403) throw new Error('The server\'s model credentials were rejected.');
+        if (res.status === 402) throw new Error('The model account is out of credit.');
+        if (res.status === 404) throw new Error(`The model "${model}" was not found.`);
+        if (res.status === 429) throw new Error('The model is rate limited right now. Try again in a moment.');
+        throw new Error(`The model request failed (${res.status})${detail ? ': ' + detail : ''}.`);
+      }
+      if (!res.body) throw new Error('The model returned no stream.');
+      let usage: Usage | undefined;
+      let finish = '';
+      let buf = '';
+      const decoder = new TextDecoder();
+      try {
+        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+          buf += decoder.decode(chunk, { stream: true });
+          let nl: number;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (data === '[DONE]') continue;
+            let ev: { choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } } };
+            try { ev = JSON.parse(data); } catch { continue; }
+            const c = ev.choices?.[0];
+            if (c?.delta?.content) onText(c.delta.content);
+            if (c?.finish_reason) finish = c.finish_reason;
+            if (ev.usage) usage = { input: ev.usage.prompt_tokens ?? 0, output: ev.usage.completion_tokens ?? 0, reasoning: ev.usage.completion_tokens_details?.reasoning_tokens };
+          }
+        }
+      } catch (err) {
+        if (signal.aborted) return;
+        throw new Error('The connection to the model was lost.', { cause: err });
+      }
+      if (finish === 'length') throw new Error('The model ran out of room before finishing the program.');
+      if (finish === 'content_filter') throw new Error('The model declined this request.');
+      return usage;
+    },
+  };
+}
+
 const hasAnthropicCredential = (): boolean => !!(env('ANTHROPIC_API_KEY') || env('ANTHROPIC_AUTH_TOKEN'));
 
-/** Chosen by ECLIPSE_PROVIDER, or automatically: the Claude API when a credential is present. */
+const venice = (): Provider =>
+  compatibleProvider({ id: 'venice', baseUrl: VENICE_BASE_URL, key: env('VENICE_API_KEY'), model: env('ECLIPSE_MODEL') || VENICE_DEFAULT_MODEL, venice: true });
+const otherCompatible = (): Provider | null => {
+  const baseUrl = env('ECLIPSE_BASE_URL'), key = env('ECLIPSE_API_KEY'), model = env('ECLIPSE_MODEL');
+  if (!baseUrl || !key || !model) return null;
+  let host = 'openai-compatible';
+  try { host = new URL(baseUrl).hostname; } catch { /* keep the generic name */ }
+  return compatibleProvider({ id: host, baseUrl, key, model, venice: false });
+};
+
+/**
+ * Chosen by ECLIPSE_PROVIDER, or automatically by the first credential found:
+ * the Claude API, then Venice, then any other OpenAI-compatible API.
+ */
 export function pickProvider(): Provider | null {
   const want = env('ECLIPSE_PROVIDER').toLowerCase();
   if (want === 'none') return null;
   if (want === 'claude-cli') return cliProvider();
   if (want === 'anthropic') return anthropicProvider();
-  return hasAnthropicCredential() ? anthropicProvider() : null;
+  if (want === 'venice') return env('VENICE_API_KEY') ? venice() : null;
+  if (want === 'openai-compatible') return otherCompatible();
+  if (hasAnthropicCredential()) return anthropicProvider();
+  if (env('VENICE_API_KEY')) return venice();
+  return otherCompatible();
 }
 
 export function providerStatus(): ProviderStatus {

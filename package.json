@@ -15,7 +15,8 @@
     "preview": "npm run build && npm run start",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "sky": "node scripts/try-sky.ts"
+    "sky": "node scripts/try-sky.ts",
+    "audio": "node scripts/make-audio.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.20.0",

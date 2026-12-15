@@ -2,7 +2,30 @@
 // triggered by an engine event that also has a visible cue, so the game reads
 // the same on mute. The background music lives in music.ts and plays through
 // the same master volume, so muting silences both.
-import { MOODS, Music, type MoodName, type MusicCue } from './music.ts';
+import { Music, RecordedScore, levelClip, type MoodName, type MusicCue, type Score } from './music.ts';
+
+/**
+ * Recorded effects (made with ElevenLabs, see scripts/make-audio.ts), with the
+ * loudness each is levelled to. Any sound without a file, or whose file fails to
+ * load, is synthesised as before. `?synth` uses the synthesised set throughout.
+ */
+const RECORDED: Partial<Record<SoundName, { file: string; db: number; max?: number; vary?: number }>> = {
+  thump: { file: 'land', db: -20 },
+  step: { file: 'step', db: -30, max: 0.28, vary: 0.06 },
+  bounce: { file: 'bounce', db: -22 },
+  bell: { file: 'bell', db: -23 },
+  gate: { file: 'gate', db: -25 },
+  clack: { file: 'clack', db: -21 },
+  portal: { file: 'portal', db: -23 },
+  vanish: { file: 'vanish', db: -24 },
+  rewind: { file: 'rewind', db: -26 },
+  whistle: { file: 'whistle', db: -30 },
+  inhale: { file: 'inhale', db: -26 },
+  exhale: { file: 'exhale', db: -31 },
+  win: { file: 'win', db: -23 },
+  pass: { file: 'pass', db: -29 },
+};
+const synthOnly = typeof location !== 'undefined' && new URLSearchParams(location.search).has('synth');
 
 export type SoundName =
   | 'whistle' | 'inhale' | 'exhale' | 'thump' | 'suit' | 'bounce' | 'bell' | 'rewind' | 'step'
@@ -14,7 +37,8 @@ export class AudioEngine {
   private drone: GainNode | null = null;
   private enabled = true;
   private noiseBuf: AudioBuffer | null = null;
-  private music: Music | null = null;
+  private music: Score | null = null;
+  private samples = new Map<SoundName, { buffer: AudioBuffer; offset: number; gain: number }>();
   private musicOn = true;
   private mood: MoodName = 'arch';
   private tension = false;
@@ -52,11 +76,61 @@ export class AudioEngine {
     }
     this.drone.gain.linearRampToValueAtTime(0.11, ctx.currentTime + 3);
 
-    this.music = new Music(ctx, this.master);
-    this.music.setMood(MOODS[this.mood]);
-    this.music.setEnabled(this.musicOn);
-    this.music.setTension(this.tension);
-    this.music.start();
+    const master = this.master;
+    const use = (score: Score): void => {
+      this.music = score;
+      score.setMood(this.mood);
+      score.setEnabled(this.musicOn);
+      score.setTension(this.tension);
+      score.start();
+    };
+    if (synthOnly) use(new Music(ctx, master));
+    else {
+      // The recorded score; if its files cannot be loaded, the generated one takes over.
+      const recorded = new RecordedScore(ctx, master);
+      use(recorded);
+      void recorded.load().then((ok) => {
+        if (ok || this.music !== recorded) return;
+        recorded.setEnabled(false);
+        use(new Music(ctx, master));
+      });
+      void this.loadSamples(ctx);
+    }
+  }
+
+  private async loadSamples(ctx: AudioContext): Promise<void> {
+    await Promise.all(Object.entries(RECORDED).map(async ([name, spec]) => {
+      try {
+        const r = await fetch(`/audio/${spec!.file}.mp3`);
+        if (!r.ok) return;
+        const buffer = await ctx.decodeAudioData(await r.arrayBuffer());
+        const { offset, gain } = levelClip(buffer.getChannelData(0), buffer.sampleRate, spec!.db);
+        this.samples.set(name as SoundName, { buffer, offset, gain });
+      } catch { /* that sound stays synthesised */ }
+    }));
+  }
+
+  /** Which sounds are playing from recorded files; for checks. */
+  recorded(): SoundName[] { return [...this.samples.keys()]; }
+
+  private sample(name: SoundName): boolean {
+    const s = this.samples.get(name), ctx = this.ctx, m = this.master;
+    if (!s || !ctx || !m) return false;
+    const spec = RECORDED[name]!;
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = s.buffer;
+    if (spec.vary) src.playbackRate.value = 1 + (Math.random() * 2 - 1) * spec.vary;
+    const g = ctx.createGain();
+    g.gain.value = s.gain;
+    src.connect(g).connect(m);
+    src.start(t, s.offset);
+    if (spec.max) {
+      g.gain.setValueAtTime(s.gain, t + spec.max - 0.04);
+      g.gain.linearRampToValueAtTime(0.0001, t + spec.max);
+      src.stop(t + spec.max + 0.02);
+    }
+    return true;
   }
 
   /** Background music on or off. Sound effects are unaffected. */
@@ -67,7 +141,7 @@ export class AudioEngine {
 
   setMood(name: MoodName): void {
     this.mood = name;
-    this.music?.setMood(MOODS[name]);
+    this.music?.setMood(name);
   }
 
   setTension(on: boolean): void {
@@ -128,6 +202,7 @@ export class AudioEngine {
 
   play(name: SoundName): void {
     if (!this.ctx || !this.enabled) return;
+    if (this.sample(name)) return;
     switch (name) {
       case 'whistle': this.tone('sine', 1500, 420, 1.1, 0.045, 0, 0.12); break;
       case 'inhale': this.noise(500, 2400, 0.42, 0.16, 1.4, 0, 0.85); break;

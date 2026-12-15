@@ -1,0 +1,90 @@
+// Generates the game's recorded music and sound effects with ElevenLabs and
+// saves them to public/audio. Run once on a machine with ELEVENLABS_API_KEY in
+// .env.local; the key never reaches the browser and the files are committed.
+//
+//   npm run audio              generate every file that does not exist yet
+//   npm run audio -- bell      (re)generate only the named files
+//
+// Prints the credits each file used, read from the account before and after.
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import '../server/env.ts';
+
+const API = 'https://api.elevenlabs.io/v1';
+const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'audio');
+
+interface Sfx { kind: 'sfx'; text: string; seconds: number; influence?: number; loop?: boolean }
+interface Track { kind: 'music'; prompt: string; seconds: number }
+
+/** Every recorded sound. The game falls back to its synthesised version of any file that is missing. */
+export const AUDIO: Record<string, Sfx | Track> = {
+  // Sound effects, one per game event that has a sound.
+  land: { kind: 'sfx', text: 'A small astronaut lands softly on a cushioned surface: a gentle, low, padded thud, close and dry, no echo.', seconds: 0.6, influence: 0.6 },
+  step: { kind: 'sfx', text: 'One soft footstep of a small space boot on smooth stone, close, dry, short.', seconds: 0.5, influence: 0.6 },
+  bounce: { kind: 'sfx', text: 'A soft, playful, springy boing, like a small rubber trampoline launching something upward.', seconds: 0.8, influence: 0.5 },
+  bell: { kind: 'sfx', text: 'A single strike of a clear bronze bell with a long shimmering decay, in a vast quiet space.', seconds: 3.5, influence: 0.6 },
+  gate: { kind: 'sfx', text: 'A shimmering curtain of light parts and opens: rising glassy chimes and a soft airy swell.', seconds: 1.6, influence: 0.5 },
+  clack: { kind: 'sfx', text: 'A heavy stone bridge locks into place: one deep, solid clunk with a short low rumble.', seconds: 0.8, influence: 0.6 },
+  portal: { kind: 'sfx', text: 'A cosmic portal slowly opens: a deep rising ethereal whoosh with sparkling shimmer, calm and wondrous.', seconds: 3.0, influence: 0.5 },
+  vanish: { kind: 'sfx', text: 'A small figure disappears into light: a soft rising magical shimmer that fades into air.', seconds: 1.4, influence: 0.5 },
+  rewind: { kind: 'sfx', text: 'Time rewinding: a short reversed airy swirl, like a tape spinning backward, soft and dreamlike.', seconds: 1.0, influence: 0.5 },
+  whistle: { kind: 'sfx', text: 'A soft descending whistle of a small thing falling through the air, gentle and slightly comic.', seconds: 1.1, influence: 0.5 },
+  inhale: { kind: 'sfx', text: 'A deep soft breath in that swells into an airy ethereal tone, as a shadow slides over the sun.', seconds: 0.6, influence: 0.5 },
+  exhale: { kind: 'sfx', text: 'A soft airy breath out, a gentle release.', seconds: 0.5, influence: 0.5 },
+  win: { kind: 'sfx', text: 'A gentle magical success chime: three soft ascending glass bell notes, warm and short.', seconds: 1.3, influence: 0.6 },
+  pass: { kind: 'sfx', text: 'A ghostly soft whoosh of something passing straight through mist.', seconds: 0.6, influence: 0.5 },
+
+  // Music. One bed for the journey and one for the ending and credits.
+  journey: {
+    kind: 'music', seconds: 75,
+    prompt: 'Slow, calm, cinematic ambient space music for a gentle puzzle game about saving a tiny astronaut. Warm analog synth pads, soft celesta and glass bell melody, distant airy textures, a sense of wonder and quiet hope. No drums, no vocals, no build-ups, steady dynamics so it can loop.',
+  },
+  ending: {
+    kind: 'music', seconds: 45,
+    prompt: 'Emotional, tender ambient ending theme for a space game: a lonely star collapses and a tiny astronaut finally escapes. Soft piano and warm string pads over slow evolving synth, bittersweet, resolving to peace. No drums, no vocals.',
+  },
+};
+
+async function credits(key: string): Promise<number | null> {
+  try {
+    const r = await fetch(`${API}/user/subscription`, { headers: { 'xi-api-key': key } });
+    if (!r.ok) return null;
+    const d = (await r.json()) as { character_count?: number };
+    return d.character_count ?? null;
+  } catch { return null; }
+}
+
+async function make(name: string, spec: Sfx | Track, key: string): Promise<Buffer> {
+  const url = spec.kind === 'sfx' ? `${API}/sound-generation?output_format=mp3_44100_128` : `${API}/music?output_format=mp3_44100_128`;
+  const body = spec.kind === 'sfx'
+    ? { text: spec.text, duration_seconds: spec.seconds, prompt_influence: spec.influence ?? 0.4, loop: spec.loop ?? false, model_id: 'eleven_text_to_sound_v2' }
+    : { prompt: spec.prompt, music_length_ms: Math.round(spec.seconds * 1000), force_instrumental: true, model_id: 'music_v1' };
+  const r = await fetch(url, { method: 'POST', headers: { 'xi-api-key': key, 'content-type': 'application/json', accept: 'audio/mpeg' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status} ${(await r.text()).slice(0, 300)}`);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+async function main(): Promise<void> {
+  const key = (process.env.ELEVENLABS_API_KEY ?? '').trim();
+  if (!key) { console.error('Set ELEVENLABS_API_KEY in .env.local first.'); process.exit(1); }
+  mkdirSync(OUT, { recursive: true });
+  const only = process.argv.slice(2);
+  const names = only.length ? only : Object.keys(AUDIO).filter((n) => !existsSync(join(OUT, `${n}.mp3`)));
+  for (const n of names) if (!AUDIO[n]) { console.error(`Unknown sound "${n}". Known: ${Object.keys(AUDIO).join(', ')}`); process.exit(1); }
+  if (!names.length) { console.log('Every file already exists. Name one to make it again.'); return; }
+  let before = await credits(key);
+  for (const n of names) {
+    const spec = AUDIO[n];
+    const t0 = Date.now();
+    const audio = await make(n, spec, key);
+    writeFileSync(join(OUT, `${n}.mp3`), audio);
+    const after = await credits(key);
+    const used = before != null && after != null ? after - before : null;
+    before = after;
+    console.log(`${n}.mp3  ${spec.kind}  ${spec.seconds}s  ${(audio.length / 1024).toFixed(0)} KB  ${((Date.now() - t0) / 1000).toFixed(1)} s  credits used: ${used ?? 'unknown'}`);
+  }
+}
+
+// Only when run as a command, never when imported (the tests read AUDIO).
+if (import.meta.main) await main();
