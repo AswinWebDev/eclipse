@@ -1,0 +1,818 @@
+// Two canvases: the sky and its set pieces sit under the law text; hands, the
+// astronaut and every transient effect sit above it. Everything is drawn in
+// world units (1600 x 900).
+import type { Engine, Palm } from '../game/engine.ts';
+import { surfaceY } from '../game/engine.ts';
+import { PHYS } from '../game/effects.ts';
+import { edgeX, outward, type LayoutDef, type Platform } from '../game/layouts.ts';
+import { H, W, clamp, hashString, rng, type EngineEvent, type Pt } from '../game/types.ts';
+import type { Rect } from '../game/cover.ts';
+import { palmContour, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import { HAND_STYLES, HandPainter, type HandStyle } from './hand.ts';
+import { PilotPainter } from './pilot.ts';
+
+export interface HandView {
+  id: number;
+  lm: Landmarks;
+  role: 'palm' | 'cover' | 'idle';
+  /** Engine slot when the hand is a palm. */
+  slot: number;
+  contour: Pt[] | null;
+}
+
+export interface View {
+  /** Visual clock in seconds. */
+  t: number;
+  dt: number;
+  engine: Engine | null;
+  hands: HandView[];
+  targets: { id: string; rect: Rect; covered: boolean }[];
+  reducedMotion: boolean;
+  /** 0..1: how much of the screen the transition eclipse covers. */
+  wipe: number;
+  /** 0..1 progress of the hint eclipse across the first target, or -1. */
+  hint: number;
+  lost: boolean;
+  /** Where a hand is wanted: a faint palm is drawn there, its landing edge at (x, y). */
+  guide: { x: number; y: number; side: 1 | -1 } | null;
+  /** 0..1 darkening for the closing title. */
+  credits: number;
+  seed: number;
+}
+
+interface Star { x: number; y: number; r: number; a: number; tw: number; ph: number; depth: number; warm: boolean }
+interface Particle { x: number; y: number; vx: number; vy: number; life: number; max: number; size: number; color: string; kind: 'dot' | 'ring' | 'spark' | 'ghost'; g: number }
+interface Rock { x: number; y: number; size: number; rot: number; vr: number; speed: number; shape: number[] }
+
+const GOLD = '#f6c768';
+
+export class SceneRenderer {
+  private bg: HTMLCanvasElement;
+  private fg: HTMLCanvasElement;
+  private b: CanvasRenderingContext2D;
+  private f: CanvasRenderingContext2D;
+  private k = 1;
+  private stars: Star[] = [];
+  private rocks: Rock[] = [];
+  private motes: { x: number; y: number; s: number; v: number }[] = [];
+  private particles: Particle[] = [];
+  private hands = new HandPainter();
+  private pilot = new PilotPainter();
+  private seed = -1;
+  private bellSwing = 0;
+  private bellVel = 0;
+  private sunPulse = 0;
+  private fold = 0;
+  private leakT = 0;
+  private lastEngine: Engine | null = null;
+  private rewindGhosts: Pt[] = [];
+  private guideA = 0;
+  private guideAt: { x: number; y: number; side: 1 | -1 } | null = null;
+
+  constructor(bg: HTMLCanvasElement, fg: HTMLCanvasElement) {
+    this.bg = bg;
+    this.fg = fg;
+    this.b = bg.getContext('2d')!;
+    this.f = fg.getContext('2d')!;
+    this.reseed(1);
+  }
+
+  /** 2 = full, 1 = lower resolution, 0 = lower resolution and no glows. */
+  quality = 2;
+
+  setQuality(q: number): void {
+    this.quality = q;
+    this.hands.glow = q > 0;
+  }
+
+  resize(cssW: number, cssH: number): void {
+    // Text is DOM and stays sharp, so the canvases need not match a Retina display pixel for pixel.
+    const cap = this.quality === 2 ? 2240 : 1600;
+    const dpr = Math.min(2, window.devicePixelRatio || 1, cap / Math.max(1, cssW));
+    for (const c of [this.bg, this.fg]) {
+      c.width = Math.max(2, Math.round(cssW * dpr));
+      c.height = Math.max(2, Math.round(cssH * dpr));
+    }
+    this.k = this.bg.width / W;
+  }
+
+  private reseed(seed: number): void {
+    this.seed = seed;
+    const r = rng(seed * 7919 + 13);
+    this.stars = [];
+    for (let i = 0; i < 190; i++) {
+      this.stars.push({ x: r() * W, y: r() * H, r: 0.5 + r() * r() * 1.9, a: 0.25 + r() * 0.75, tw: 0.6 + r() * 2.2, ph: r() * 6.28, depth: 0.2 + r() * 0.8, warm: r() < 0.18 });
+    }
+    this.rocks = [];
+    for (let i = 0; i < 16; i++) {
+      const n = 5 + Math.floor(r() * 3);
+      const shape: number[] = [];
+      for (let j = 0; j < n; j++) shape.push(0.6 + r() * 0.5);
+      this.rocks.push({ x: r() * W, y: r() * H, size: 7 + r() * 20, rot: r() * 6.28, vr: (r() - 0.5) * 0.8, speed: 16 + r() * 30, shape });
+    }
+    this.motes = [];
+    for (let i = 0; i < 9; i++) this.motes.push({ x: r() * W, y: 150 + r() * 420, s: 2 + r() * 3.5, v: 40 + r() * 60 });
+  }
+
+  /** Feed simulation events to spawn their visible cue. Every sound has one. */
+  onEvents(events: EngineEvent[], engine: Engine): void {
+    const r = Math.random;
+    for (const e of events) {
+      const x = e.x ?? 0, y = e.y ?? 0;
+      switch (e.type) {
+        case 'land':
+          for (let i = 0; i < 12; i++) this.spawn({ x, y, vx: (r() - 0.5) * 260, vy: -r() * 110, life: 0, max: 0.5 + r() * 0.3, size: 1.6 + r() * 1.8, color: GOLD, kind: 'spark', g: 260 });
+          this.spawn({ x, y, vx: 0, vy: 0, life: 0, max: 0.5, size: 12, color: GOLD, kind: 'ring', g: 0 });
+          this.sunPulse = 1;
+          break;
+        case 'bounce':
+          this.spawn({ x, y, vx: 0, vy: 0, life: 0, max: 0.55, size: 18, color: '#ffe2a0', kind: 'ring', g: 0 });
+          for (let i = 0; i < 8; i++) this.spawn({ x, y, vx: (r() - 0.5) * 300, vy: -60 - r() * 60, life: 0, max: 0.4, size: 2, color: '#ffe2a0', kind: 'spark', g: 300 });
+          break;
+        case 'fallthrough':
+          for (let i = 0; i < 3; i++) this.spawn({ x, y, vx: 0, vy: 0, life: -i * 0.09, max: 0.7, size: 10 + i * 6, color: '#aab0ff', kind: 'ring', g: 0 });
+          break;
+        case 'miss':
+          this.rewindGhosts = engine.rewindPath.slice();
+          break;
+        case 'board': case 'alight':
+          for (let i = 0; i < 5; i++) this.spawn({ x, y, vx: (r() - 0.5) * 120, vy: -r() * 50, life: 0, max: 0.35, size: 1.6, color: '#d9d4f2', kind: 'spark', g: 200 });
+          break;
+        case 'bell':
+          this.bellVel = 3.2;
+          this.sunPulse = 1;
+          for (let i = 0; i < 4; i++) this.spawn({ x, y: y - PHYS.pilotReach, vx: 0, vy: 0, life: -i * 0.14, max: 1.1, size: 30 + i * 12, color: GOLD, kind: 'ring', g: 0 });
+          break;
+        case 'law_on':
+          this.sunPulse = 1;
+          break;
+        case 'win':
+          for (let i = 0; i < 26; i++) {
+            const a = r() * 6.28, sp = 60 + r() * 200;
+            this.spawn({ x, y: y - 40, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 0.8 + r() * 0.6, size: 1.5 + r() * 2, color: r() < 0.5 ? GOLD : '#ffffff', kind: 'dot', g: 0 });
+          }
+          break;
+        case 'bridge_lock': {
+          const br = engine.layout.bridge;
+          if (br) for (const sx of [-1, 1]) this.spawn({ x: br.px + sx * br.half, y: br.py, vx: 0, vy: 0, life: 0, max: 0.6, size: 16, color: GOLD, kind: 'ring', g: 0 });
+          break;
+        }
+        case 'gate_latch': case 'portal': case 'escape_latch':
+          this.sunPulse = 1;
+          break;
+        case 'vanish':
+          for (let i = 0; i < 30; i++) {
+            const a = r() * 6.28, sp = 30 + r() * 160;
+            this.spawn({ x, y: y - 6, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 0.5 - 40, life: 0, max: 1 + r() * 0.8, size: 1.4 + r() * 2, color: GOLD, kind: 'dot', g: -30 });
+          }
+          break;
+      }
+    }
+  }
+
+  private spawn(p: Particle): void {
+    if (this.particles.length < 400) this.particles.push(p);
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  draw(v: View): void {
+    if (v.seed !== this.seed) this.reseed(v.seed);
+    const e = v.engine;
+    if (e !== this.lastEngine) {
+      this.lastEngine = e;
+      this.particles = [];
+      this.rewindGhosts = [];
+      this.bellSwing = 0; this.bellVel = 0;
+      if (e) this.pilot.reset(e.pilot.x, e.pilot.y);
+    }
+    const L = e?.layout ?? null;
+    const dt = Math.max(0, v.dt);
+    this.sunPulse = Math.max(0, this.sunPulse - dt * 1.4);
+    const foldTarget = e && e.scene.goal.type === 'escape' ? (e.escapeLatched ? 1 : 0.35) : 0;
+    this.fold += (foldTarget - this.fold) * Math.min(1, dt * 0.6);
+    // Bell: a damped pendulum.
+    this.bellVel += (-this.bellSwing * 38 - this.bellVel * 1.6) * dt;
+    this.bellSwing += this.bellVel * dt;
+
+    this.drawBack(v, L);
+    this.drawFront(v, L);
+  }
+
+  // ------------------------------------------------------------ background
+
+  private drawBack(v: View, L: LayoutDef | null): void {
+    const c = this.b, k = this.k, t = v.t;
+    c.setTransform(k, 0, 0, k, 0, 0);
+    const g = c.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#06051a');
+    g.addColorStop(0.5, '#110e3b');
+    g.addColorStop(1, '#1e1553');
+    c.fillStyle = g;
+    c.fillRect(0, 0, W, H);
+
+    const sun = L?.sun ?? { x: 1180, y: 300, r: 120 };
+    // Nebula haze.
+    for (const [nx, ny, nr, col] of [[sun.x - 260, sun.y + 180, 620, 'rgba(92,52,160,0.20)'], [W - sun.x + 60, 660, 560, 'rgba(40,62,150,0.16)']] as const) {
+      const ng = c.createRadialGradient(nx, ny, 0, nx, ny, nr);
+      ng.addColorStop(0, col);
+      ng.addColorStop(1, 'rgba(0,0,0,0)');
+      c.fillStyle = ng;
+      c.fillRect(0, 0, W, H);
+    }
+
+    // Stars, slow and sparse. In the ending they wind inward toward the sun.
+    const fold = this.fold, drift = v.reducedMotion ? 0 : t * 2.2;
+    for (const s of this.stars) {
+      let x = (((s.x - drift * s.depth) % W) + W) % W, y = s.y;
+      if (fold > 0.001) {
+        const dx = x - sun.x, dy = y - sun.y;
+        const d = Math.hypot(dx, dy), a = Math.atan2(dy, dx) + fold * (1.4 + 180 / (d + 120)) + t * 0.05 * fold;
+        const dd = d * (1 - fold * 0.62);
+        x = sun.x + Math.cos(a) * dd; y = sun.y + Math.sin(a) * dd;
+      }
+      const tw = v.reducedMotion ? 1 : 0.72 + 0.28 * Math.sin(t * s.tw + s.ph);
+      c.globalAlpha = s.a * tw;
+      c.fillStyle = s.warm ? '#ffe2b0' : '#ffffff';
+      c.beginPath();
+      c.arc(x, y, s.r, 0, 6.2832);
+      c.fill();
+    }
+    c.globalAlpha = 1;
+
+    this.drawSun(c, sun, t, v);
+    if (!L) return;
+    const e = v.engine!;
+
+    // The line above which a palm cannot hold.
+    const near = e.palms.some((p) => p && Math.abs(p.cy - L.liftTop) < 90);
+    c.fillStyle = `rgba(190,196,255,${near ? 0.34 : 0.13})`;
+    for (let x = 14; x < W; x += 26) { c.beginPath(); c.arc(x, L.liftTop - 4 + Math.sin(x * 0.02 + t * 0.4) * 1.5, 1.1, 0, 6.2832); c.fill(); }
+
+    if (L.debris) this.drawDebris(c, L, t, v);
+    if (L.beam) this.drawBeam(c, L, t);
+    for (const p of L.platforms) this.drawLedge(c, p, L);
+    if (L.base === 'arch' || L.base === 'bell') this.drawArch(c, L.platforms[0]);
+    if (L.bridge && e.bridge) this.drawBridge(c, L, e, t);
+    if (L.gate && e.gate) this.drawGate(c, L, e, t, v);
+    this.drawGoal(c, L, e, t);
+  }
+
+  private drawSun(c: CanvasRenderingContext2D, sun: { x: number; y: number; r: number; bright?: boolean }, t: number, v: View): void {
+    const pulse = this.sunPulse, r = sun.r * (1 + this.fold * 0.25);
+    const glowR = r * (sun.bright ? 3.3 : 3.1) * (1 + pulse * 0.1);
+    const g = c.createRadialGradient(sun.x, sun.y, r * 0.9, sun.x, sun.y, glowR);
+    const a0 = (sun.bright ? 0.5 : 0.4) + pulse * 0.16;
+    g.addColorStop(0, `rgba(255,205,120,${a0})`);
+    g.addColorStop(0.25, `rgba(246,160,80,${a0 * 0.35})`);
+    g.addColorStop(1, 'rgba(246,160,80,0)');
+    c.fillStyle = g;
+    c.beginPath(); c.arc(sun.x, sun.y, glowR, 0, 6.2832); c.fill();
+    // Thin rays.
+    c.save();
+    c.translate(sun.x, sun.y);
+    c.rotate(v.reducedMotion ? 0 : t * 0.02);
+    c.strokeStyle = 'rgba(255,214,150,0.32)';
+    c.lineWidth = 1.3;
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * 6.2832, len = r * (0.25 + 0.55 * Math.abs(Math.sin(i * 12.9898 + (v.reducedMotion ? 0 : t * 0.35))));
+      c.beginPath();
+      c.moveTo(Math.cos(a) * r * 1.04, Math.sin(a) * r * 1.04);
+      c.lineTo(Math.cos(a) * (r * 1.04 + len), Math.sin(a) * (r * 1.04 + len));
+      c.stroke();
+    }
+    c.restore();
+    // Corona ring and the black disc.
+    c.strokeStyle = `rgba(255,226,170,${0.85 + pulse * 0.15})`;
+    c.lineWidth = 3;
+    c.beginPath(); c.arc(sun.x, sun.y, r + 1.5, 0, 6.2832); c.stroke();
+    c.fillStyle = '#04030f';
+    c.beginPath(); c.arc(sun.x, sun.y, r, 0, 6.2832); c.fill();
+    // Diamond-ring glint.
+    const ga = -0.9;
+    const gx = sun.x + Math.cos(ga) * (r + 1), gy = sun.y + Math.sin(ga) * (r + 1);
+    const gr = 22 + pulse * 8;
+    const gg = c.createRadialGradient(gx, gy, 0, gx, gy, gr);
+    gg.addColorStop(0, 'rgba(255,250,235,0.95)');
+    gg.addColorStop(0.3, 'rgba(255,220,150,0.4)');
+    gg.addColorStop(1, 'rgba(255,220,150,0)');
+    c.fillStyle = gg;
+    c.beginPath(); c.arc(gx, gy, gr, 0, 6.2832); c.fill();
+  }
+
+  private stone(c: CanvasRenderingContext2D, y0: number, y1: number): CanvasGradient {
+    const g = c.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, '#2a2262');
+    g.addColorStop(0.25, '#17123f');
+    g.addColorStop(1, '#090720');
+    return g;
+  }
+
+  private drawLedge(c: CanvasRenderingContext2D, p: Platform, L: LayoutDef): void {
+    const r = rng(hashString(p.id + L.id));
+    const x0 = p.x0 <= 0 ? -40 : p.x0, x1 = p.x1 >= W ? W + 40 : p.x1;
+    const w = x1 - x0, depth = clamp(w * 0.28, 46, 120);
+    c.beginPath();
+    c.moveTo(x0, p.y);
+    c.lineTo(x1, p.y);
+    const n = 7;
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const edge = Math.sin(u * Math.PI);
+      c.lineTo(x1 - u * w, p.y + 10 + edge * depth * (0.55 + r() * 0.45));
+    }
+    c.closePath();
+    c.fillStyle = this.stone(c, p.y, p.y + depth);
+    c.fill();
+    // Thin warm light along the top.
+    c.strokeStyle = 'rgba(246,199,104,0.8)';
+    c.lineWidth = 2.2;
+    c.beginPath(); c.moveTo(x0, p.y); c.lineTo(x1, p.y); c.stroke();
+    c.strokeStyle = 'rgba(246,199,104,0.18)';
+    c.lineWidth = 7;
+    c.beginPath(); c.moveTo(x0, p.y + 2); c.lineTo(x1, p.y + 2); c.stroke();
+  }
+
+  /** A broken arch rising from the closed end of the first ledge. */
+  private drawArch(c: CanvasRenderingContext2D, p: Platform): void {
+    const d = outward(p);
+    const baseX = edgeX(p) - d * (p.x1 - p.x0 - 46);
+    c.save();
+    c.lineCap = 'butt';
+    c.lineJoin = 'round';
+    const path = (): void => {
+      c.beginPath();
+      c.moveTo(baseX, p.y);
+      c.lineTo(baseX, p.y - 150);
+      c.bezierCurveTo(baseX, p.y - 270, baseX + d * 70, p.y - 330, baseX + d * 168, p.y - 322);
+    };
+    path(); c.strokeStyle = '#0a0822'; c.lineWidth = 50; c.stroke();
+    path(); c.strokeStyle = '#1b1548'; c.lineWidth = 44; c.stroke();
+    // Lit inner edge.
+    c.beginPath();
+    c.moveTo(baseX + d * 22, p.y);
+    c.lineTo(baseX + d * 22, p.y - 150);
+    c.bezierCurveTo(baseX + d * 22, p.y - 252, baseX + d * 82, p.y - 304, baseX + d * 166, p.y - 300);
+    c.strokeStyle = 'rgba(246,199,104,0.65)'; c.lineWidth = 2; c.stroke();
+    // Block joints.
+    c.strokeStyle = 'rgba(8,6,28,0.9)'; c.lineWidth = 2;
+    for (const yy of [40, 86, 132]) { c.beginPath(); c.moveTo(baseX - 22, p.y - yy); c.lineTo(baseX + 22, p.y - yy); c.stroke(); }
+    // Rubble from the missing half.
+    c.fillStyle = '#1b1548';
+    for (const [rx, ry, rs, ra] of [[196, -300, 15, 0.4], [226, -268, 10, 1.1], [246, -306, 7, 0.2], [212, -236, 6, 2]] as const) {
+      c.save(); c.translate(baseX + d * rx, p.y + ry); c.rotate(ra * d);
+      c.beginPath(); c.roundRect(-rs, -rs * 0.7, rs * 2, rs * 1.4, 3); c.fill();
+      c.strokeStyle = 'rgba(246,199,104,0.4)'; c.lineWidth = 1.2; c.stroke();
+      c.restore();
+    }
+    c.restore();
+  }
+
+  private drawDebris(c: CanvasRenderingContext2D, L: LayoutDef, t: number, v: View): void {
+    const tide = Math.sign(L.tideX);
+    for (const rk of this.rocks) {
+      const y = ((((rk.y - t * rk.speed) % (H + 120)) + (H + 120)) % (H + 120)) - 60;
+      const x = (((rk.x + t * rk.speed * 0.42 * tide) % (W + 120)) + (W + 120)) % (W + 120) - 60;
+      c.save();
+      c.translate(x, y);
+      c.rotate(rk.rot + (v.reducedMotion ? 0 : t * rk.vr));
+      c.beginPath();
+      rk.shape.forEach((m, i) => {
+        const a = (i / rk.shape.length) * 6.2832;
+        const px = Math.cos(a) * rk.size * m, py = Math.sin(a) * rk.size * m;
+        if (i) c.lineTo(px, py); else c.moveTo(px, py);
+      });
+      c.closePath();
+      c.fillStyle = '#1a1546';
+      c.fill();
+      c.strokeStyle = 'rgba(246,199,104,0.42)';
+      c.lineWidth = 1.2;
+      c.stroke();
+      c.restore();
+    }
+  }
+
+  private drawBeam(c: CanvasRenderingContext2D, L: LayoutDef, t: number): void {
+    const b = L.beam!;
+    const w = b.x1 - b.x0;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    // One shape: it leaves the star narrow, widens to the gap, then falls straight down.
+    const top = L.sun.y + L.sun.r * 0.99, knee = Math.min(H, top + 290);
+    const shape = (inset: number): void => {
+      c.beginPath();
+      c.moveTo(L.sun.x - 46 + inset * 0.16, top);
+      c.lineTo(L.sun.x + 46 - inset * 0.16, top);
+      c.lineTo(b.x1 - inset, knee);
+      c.lineTo(b.x1 - inset, H);
+      c.lineTo(b.x0 + inset, H);
+      c.lineTo(b.x0 + inset, knee);
+      c.closePath();
+    };
+    for (const [inset, alpha] of [[0, 0.07], [w * 0.1, 0.06], [w * 0.22, 0.05], [w * 0.34, 0.04]] as const) {
+      const g = c.createLinearGradient(0, top, 0, H);
+      g.addColorStop(0, `rgba(255,226,170,${alpha * 2.2})`);
+      g.addColorStop(0.5, `rgba(255,232,190,${alpha})`);
+      g.addColorStop(1, `rgba(255,232,190,${alpha * 0.55})`);
+      c.fillStyle = g;
+      shape(inset);
+      c.fill();
+    }
+    // Dust in the light.
+    for (let i = 0; i < 30; i++) {
+      const x = b.x0 + 20 + ((((i * 97.3 + t * 6) % (w - 40)) + (w - 40)) % (w - 40));
+      const y = knee - 60 + ((i * 211.7 + t * (10 + (i % 5) * 4)) % (H - knee + 60));
+      c.fillStyle = `rgba(255,240,210,${0.2 + 0.2 * Math.sin(t + i)})`;
+      c.beginPath(); c.arc(x, y, 1.3, 0, 6.2832); c.fill();
+    }
+    c.restore();
+  }
+
+  private drawBridge(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number): void {
+    const b = L.bridge!, s = e.bridge!;
+    c.save();
+    c.translate(b.px, b.py);
+    // A clock face around the pivot: the two level positions are the bright marks.
+    const dial = b.half * 0.56;
+    c.strokeStyle = 'rgba(200,196,240,0.22)';
+    c.lineWidth = 1.2;
+    c.beginPath(); c.arc(0, 0, dial, 0, 6.2832); c.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * 6.2832, level = i === 0 || i === 6;
+      c.strokeStyle = level ? 'rgba(246,199,104,0.95)' : 'rgba(210,206,245,0.5)';
+      c.lineWidth = level ? 3.4 : 1.6;
+      const r0 = dial - (level ? 16 : 8), r1 = dial + (level ? 16 : 8);
+      c.beginPath(); c.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); c.lineTo(Math.cos(a) * r1, Math.sin(a) * r1); c.stroke();
+    }
+    c.rotate(s.theta);
+    const lit = s.level ? 1 : s.moving ? 0.55 : 0.3;
+    c.fillStyle = '#0a0822';
+    c.beginPath(); c.roundRect(-b.half - 2, -3, b.half * 2 + 4, 20, 6); c.fill();
+    c.fillStyle = this.stone(c, 0, 18);
+    c.beginPath(); c.roundRect(-b.half, 0, b.half * 2, 15, 5); c.fill();
+    c.strokeStyle = `rgba(246,199,104,${0.35 + lit * 0.65})`;
+    c.lineWidth = 2.4;
+    c.beginPath(); c.moveTo(-b.half + 4, 0); c.lineTo(b.half - 4, 0); c.stroke();
+    if (s.level) { c.shadowColor = GOLD; c.shadowBlur = 18 * this.k; c.stroke(); c.shadowBlur = 0; }
+    c.rotate(-s.theta);
+    // Pivot.
+    c.fillStyle = '#1b1548';
+    c.beginPath(); c.arc(0, 7, 15, 0, 6.2832); c.fill();
+    c.strokeStyle = 'rgba(246,199,104,0.8)'; c.lineWidth = 2;
+    c.beginPath(); c.arc(0, 7, 15, 0, 6.2832); c.stroke();
+    c.fillStyle = GOLD;
+    c.beginPath(); c.arc(0, 7, 3.2 + (s.moving ? Math.sin(t * 9) * 1 : 0), 0, 6.2832); c.fill();
+    c.restore();
+  }
+
+  private drawGate(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number, v: View): void {
+    const g = L.gate!, s = e.gate!;
+    const walk = L.platforms.find((p) => p.x0 < g.x && p.x1 > g.x);
+    const doorY = walk ? walk.y : 470;
+    const open = s.open;
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    // Soft column.
+    const cg = c.createLinearGradient(g.x - 60, 0, g.x + 60, 0);
+    cg.addColorStop(0, 'rgba(255,220,160,0)');
+    cg.addColorStop(0.5, `rgba(255,226,170,${0.16 - open * 0.08})`);
+    cg.addColorStop(1, 'rgba(255,220,160,0)');
+    c.fillStyle = cg;
+    c.fillRect(g.x - 60, 0, 120, H);
+    // Strands that part around the doorway.
+    c.lineWidth = 1.8;
+    for (let i = 0; i < 11; i++) {
+      const off = (i - 5) * 3.4;
+      c.strokeStyle = `rgba(255,236,196,${0.3 + 0.3 * Math.abs(Math.sin(i * 1.7 + t * 0.8))})`;
+      c.beginPath();
+      for (let y = -10; y <= H + 10; y += 14) {
+        const u = clamp((y - (doorY - 150)) / 150, 0, 1);
+        const bulge = Math.sin(u * Math.PI) ** 0.7 * open * (i === 5 ? (i % 2 ? 1 : -1) : Math.sign(off)) * (58 - Math.abs(off) * 1.2);
+        const sway = v.reducedMotion ? 0 : Math.sin(y * 0.03 + t * 1.6 + i) * 2.2;
+        const x = g.x + off + sway + (y > doorY ? 0 : bulge);
+        if (y === -10) c.moveTo(x, y); else c.lineTo(x, y);
+      }
+      c.stroke();
+    }
+    // Stars drift through: the gate always opens for them.
+    for (const m of this.motes) {
+      const x = (((m.x + t * m.v * L.dir) % W) + W) % W;
+      const dgx = Math.abs(x - g.x);
+      const a = 0.5 + 0.5 * Math.sin(t * 3 + m.y);
+      this.star4(c, x, m.y + Math.sin(t + m.x) * 6, m.s * (dgx < 30 ? 1.8 : 1), `rgba(255,240,205,${0.5 + a * 0.4})`);
+      if (dgx < 30) { c.strokeStyle = 'rgba(255,236,196,0.5)'; c.lineWidth = 1.2; c.beginPath(); c.arc(g.x, m.y, 10 + (30 - dgx), 0, 6.2832); c.stroke(); }
+    }
+    c.restore();
+  }
+
+  private star4(c: CanvasRenderingContext2D, x: number, y: number, s: number, col: string): void {
+    c.fillStyle = col;
+    c.beginPath();
+    c.moveTo(x, y - s * 2.2); c.quadraticCurveTo(x, y, x + s * 2.2, y); c.quadraticCurveTo(x, y, x, y + s * 2.2);
+    c.quadraticCurveTo(x, y, x - s * 2.2, y); c.quadraticCurveTo(x, y, x, y - s * 2.2);
+    c.fill();
+  }
+
+  private drawGoal(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number): void {
+    const a = L.anchors[e.scene.goal.anchorId];
+    if (!a) return;
+    const pulse = 0.55 + 0.45 * Math.sin(t * 2.4);
+    if (a.kind === 'ledge') {
+      const p = L.platforms.find((q) => q.id === a.platformId)!;
+      if (e.won) return;
+      const lg = c.createLinearGradient(0, p.y - 150, 0, p.y);
+      lg.addColorStop(0, 'rgba(246,199,104,0)');
+      lg.addColorStop(1, `rgba(246,199,104,${0.1 + pulse * 0.1})`);
+      c.fillStyle = lg;
+      c.fillRect(a.standX - 26, p.y - 150, 52, 150);
+      c.strokeStyle = `rgba(246,199,104,${0.45 + pulse * 0.4})`;
+      c.lineWidth = 2;
+      c.beginPath(); c.ellipse(a.standX, p.y, 26 + pulse * 3, 6, 0, 0, 6.2832); c.stroke();
+    } else if (a.kind === 'bell') {
+      c.save();
+      c.strokeStyle = 'rgba(170,160,210,0.7)';
+      c.lineWidth = 2;
+      c.beginPath(); c.moveTo(a.x, -10); c.lineTo(a.x, a.rimY - 92); c.stroke();
+      c.translate(a.x, a.rimY - 92);
+      c.rotate(this.bellSwing * 0.16);
+      const bg = c.createLinearGradient(-46, 0, 46, 0);
+      bg.addColorStop(0, '#a87a2c');
+      bg.addColorStop(0.45, '#f9dc98');
+      bg.addColorStop(1, '#b8862e');
+      c.fillStyle = bg;
+      c.strokeStyle = '#1a1030';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(-9, 0);
+      c.bezierCurveTo(-30, 8, -24, 60, -46, 86);
+      c.lineTo(46, 86);
+      c.bezierCurveTo(24, 60, 30, 8, 9, 0);
+      c.closePath();
+      c.shadowColor = `rgba(246,199,104,${e.won ? 0.9 : 0.35 + pulse * 0.3})`;
+      c.shadowBlur = (e.won ? 34 : 16) * this.k;
+      c.fill();
+      c.shadowBlur = 0;
+      c.stroke();
+      c.fillStyle = '#f9dc98';
+      c.beginPath(); c.roundRect(-50, 84, 100, 9, 4); c.fill(); c.stroke();
+      c.beginPath(); c.arc(0, -4, 6, 0, 6.2832); c.fill(); c.stroke();
+      // Clapper.
+      c.fillStyle = '#8f6722';
+      c.beginPath(); c.arc(this.bellSwing * -10, 100, 7, 0, 6.2832); c.fill(); c.stroke();
+      c.restore();
+    }
+  }
+
+  // ------------------------------------------------------------ foreground
+
+  private handStyle(h: HandView, e: Engine | null): { style: HandStyle; solid: boolean } {
+    if (h.role === 'cover') return { style: HAND_STYLES.cover, solid: false };
+    if (h.role === 'idle' || !e) return { style: HAND_STYLES.idle, solid: false };
+    const palm = e.palms[h.slot];
+    const solid = !!palm && e.flags.palmSolid && e.palmInRange(palm);
+    return { style: solid ? HAND_STYLES.solid : HAND_STYLES.ghost, solid };
+  }
+
+  private drawFront(v: View, L: LayoutDef | null): void {
+    const c = this.f, k = this.k, t = v.t, dt = Math.max(0, v.dt);
+    const e = v.engine;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, this.fg.width, this.fg.height);
+    c.setTransform(k, 0, 0, k, 0, 0);
+
+    // Hint: a small eclipse crosses the word.
+    if (v.hint >= 0 && v.targets[0]) {
+      const r = v.targets[0].rect;
+      const u = v.hint;
+      const x = r.x - 60 + (r.w + 120) * u, y = r.y + r.h / 2, rad = r.h * 0.62;
+      const a = Math.sin(Math.PI * u);
+      c.save();
+      c.globalAlpha = a;
+      c.shadowColor = 'rgba(255,214,140,0.9)';
+      c.shadowBlur = 16 * k;
+      c.fillStyle = '#04030f';
+      c.beginPath(); c.arc(x, y, rad, 0, 6.2832); c.fill();
+      c.shadowBlur = 0;
+      c.strokeStyle = 'rgba(255,226,170,0.9)';
+      c.lineWidth = 1.6;
+      c.beginPath(); c.arc(x, y, rad + 1, 0, 6.2832); c.stroke();
+      c.restore();
+    }
+
+    // Rewind afterimages.
+    if (e && e.pilot.mode === 'rewind' && this.rewindGhosts.length > 1 && !v.reducedMotion) {
+      c.save();
+      c.strokeStyle = 'rgba(170,176,255,0.5)';
+      c.lineWidth = 2;
+      c.setLineDash([3, 9]);
+      c.beginPath();
+      this.rewindGhosts.forEach((p, i) => (i ? c.lineTo(p.x, p.y - 36) : c.moveTo(p.x, p.y - 36)));
+      c.stroke();
+      c.restore();
+    }
+
+    // Guidance: a faint palm where the astronaut is waiting for one, behind the real hands.
+    if (v.guide) this.guideAt = v.guide;
+    this.guideA += ((v.guide && !v.lost ? 1 : 0) - this.guideA) * Math.min(1, dt * 5 + (v.reducedMotion ? 1 : 0));
+    if (this.guideAt && this.guideA > 0.02) this.drawGuide(c, this.guideAt, e, t, k, v.reducedMotion);
+
+    // Hands.
+    for (const h of v.hands) {
+      const { style, solid } = this.handStyle(h, e);
+      this.hands.draw(c, h.lm, style, k, t, h.role === 'palm' ? L?.beam : undefined);
+      if (h.role === 'palm' && h.contour && e) {
+        const beam = L?.beam;
+        const pts = h.contour;
+        if (solid) {
+          if (beam) {
+            // Only the part outside the light can hold.
+            const left = pts.filter((p) => p.x <= beam.x0), right = pts.filter((p) => p.x >= beam.x1);
+            this.hands.drawContour(c, left, GOLD, 2.6, 0.95, k);
+            this.hands.drawContour(c, right, GOLD, 2.6, 0.95, k);
+          } else this.hands.drawContour(c, pts, e.flags.palmBouncy ? '#fff0c8' : GOLD, e.flags.palmBouncy ? 3.6 + Math.sin(t * 14) * 1.2 : 2.6, 0.95, k);
+        } else {
+          c.save();
+          c.setLineDash([6, 8]);
+          this.hands.drawContour(c, pts, '#aab0ff', 1.6, 0.6, k);
+          c.restore();
+        }
+      }
+    }
+    if (e) this.drawPalmMarks(c, e, t);
+
+    // Astronaut.
+    if (e) {
+      const p = e.pilot;
+      const goal = e.layout.anchors[e.scene.goal.anchorId];
+      const onSolid = p.mode === 'palm';
+      const youWord = e.scene.laws.some((l) => /\bYOU\b/.test(l.phrase.text) || l.phrase.replacement === 'YOU');
+      const flash = youWord && !e.won ? Math.max(0, Math.sin(t * 3.2)) ** 3 : 0;
+      let pointing = false, targetDir = e.layout.dir as number;
+      if (p.mode === 'palm' && goal?.kind === 'ledge' && p.emote === 'none' && e.scene.goal.type !== 'escape') {
+        // Every few seconds the astronaut points at where they need to go.
+        pointing = Math.floor(t / 1.6) % 2 === 0 && p.modeT > 50;
+        targetDir = Math.sign(goal.standX - p.x) || 1;
+        if (pointing && Math.abs(e.palms[p.slot]?.vx ?? 0) < 60) p.facing = targetDir as 1 | -1;
+      }
+      // A thin trail of air leaks from the suit.
+      this.leakT += dt;
+      if (this.leakT > 0.07 && p.mode !== 'gone' && !v.reducedMotion) {
+        this.leakT = 0;
+        const lp = this.pilot.leakPoint(p);
+        this.spawn({ x: lp.x, y: lp.y, vx: -p.facing * (18 + Math.random() * 20), vy: -14 - Math.random() * 16, life: 0, max: 1.1, size: 1.1 + Math.random() * 0.9, color: '#e9e6ff', kind: 'dot', g: -8 });
+      }
+      this.pilot.draw(c, p, t, dt, { visorGlow: onSolid ? 1 : 0, visorFlash: flash, pointing, targetDir, alpha: p.mode === 'rewind' ? 0.55 : 1 });
+    }
+
+    // Particles.
+    c.save();
+    c.globalCompositeOperation = 'lighter';
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const q = this.particles[i];
+      q.life += dt;
+      if (q.life < 0) continue;
+      if (q.life >= q.max) { this.particles.splice(i, 1); continue; }
+      const u = q.life / q.max;
+      q.vy += q.g * dt;
+      q.x += q.vx * dt; q.y += q.vy * dt;
+      c.globalAlpha = (1 - u) * 0.9;
+      if (q.kind === 'ring') {
+        c.strokeStyle = q.color; c.lineWidth = 2.2 * (1 - u) + 0.4;
+        c.beginPath(); c.ellipse(q.x, q.y, q.size + u * 46, (q.size + u * 46) * 0.32, 0, 0, 6.2832); c.stroke();
+      } else {
+        c.fillStyle = q.color;
+        c.beginPath(); c.arc(q.x, q.y, q.size * (q.kind === 'spark' ? 1 - u * 0.6 : 1), 0, 6.2832); c.fill();
+      }
+    }
+    c.restore();
+
+    // Tracking lost: dim, and show where a hand should go.
+    if (v.lost) {
+      c.fillStyle = 'rgba(4,3,15,0.62)';
+      c.fillRect(0, 0, W, H);
+      const s = 1 + Math.sin(t * 2.4) * 0.04;
+      this.hands.draw(c, uprightHand(W / 2, H / 2 + 40, 1, 1.15 * s), HAND_STYLES.guide, k, t);
+    }
+
+    // Transition: the eclipse passes over everything.
+    if (v.wipe > 0.001) {
+      const sun = L?.sun ?? { x: W / 2, y: H / 2, r: 100 };
+      const R = v.wipe * 2100;
+      c.save();
+      c.shadowColor = 'rgba(255,214,140,0.9)';
+      c.shadowBlur = 40 * k;
+      c.fillStyle = '#04030f';
+      c.beginPath(); c.arc(sun.x, sun.y, R, 0, 6.2832); c.fill();
+      c.restore();
+    }
+    if (v.credits > 0.001) {
+      c.fillStyle = `rgba(4,3,15,${v.credits * 0.72})`;
+      c.fillRect(0, 0, W, H);
+      // Keep the palm, its bootprints and its rim visible through the fade.
+      if (e) {
+        for (const h of v.hands) if (h.role === 'palm') this.hands.draw(c, h.lm, HAND_STYLES.solid, k, t);
+        this.drawPalmMarks(c, e, t);
+      }
+    }
+  }
+
+  /** A faint open hand whose landing edge sits where a palm is wanted, and a dotted drop line to it. */
+  private drawGuide(c: CanvasRenderingContext2D, g: { x: number; y: number; side: 1 | -1 }, e: Engine | null, t: number, k: number, still: boolean): void {
+    const size = 1.3;
+    const at0 = uprightHand(0, 0, g.side, size);
+    const edge0 = palmContour(at0);
+    const mid = (edge0[0].x + edge0[edge0.length - 1].x) / 2;
+    const dx = g.x - mid, dy = g.y - surfaceY(edge0, mid);
+    const lm = at0.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+    const edge = edge0.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+    const pulse = still ? 0.5 : 0.5 + 0.5 * Math.sin(t * 2.6);
+    const a = this.guideA;
+    this.hands.draw(c, lm, { ...HAND_STYLES.guide, rimWidth: 3, alpha: (0.5 + 0.3 * pulse) * a }, k, t);
+    c.save();
+    c.setLineDash([12, 9]);
+    this.hands.drawContour(c, edge, GOLD, 3.4, (0.7 + 0.3 * pulse) * a, k);
+    // Straight down from the astronaut to the palm that would catch them.
+    const p = e?.pilot;
+    if (p && p.mode === 'drift' && Math.abs(p.x - g.x) < 40 && g.y - p.y > 120) {
+      c.globalAlpha = 0.8 * a;
+      c.strokeStyle = GOLD;
+      c.lineWidth = 2.6;
+      c.setLineDash([3, 13]);
+      c.lineCap = 'round';
+      c.lineDashOffset = still ? 0 : -t * 26;
+      c.beginPath();
+      c.moveTo(g.x, p.y + 18);
+      c.lineTo(g.x, g.y - 16);
+      c.stroke();
+    }
+    c.restore();
+  }
+
+  /** Handprint, bootprints and the portal: marks that live on a palm. */
+  private drawPalmMarks(c: CanvasRenderingContext2D, e: Engine, t: number): void {
+    const at = (palm: Palm, rel: number): Pt => {
+      const x = palm.x0 + rel * (palm.x1 - palm.x0);
+      return { x, y: surfaceY(palm.pts, x) };
+    };
+    // A tiny handprint where the astronaut steadied themself.
+    const ct = e.contact;
+    if (ct && e.palms[ct.slot]) {
+      const age = (e.tick - ct.tick) / 60;
+      if (age < 2.6) {
+        const p = at(e.palms[ct.slot]!, clamp(ct.rel + 0.1, 0.04, 0.96));
+        const a = age < 0.15 ? age / 0.15 : 1 - (age - 0.15) / 2.45;
+        c.save();
+        c.globalAlpha = a;
+        c.translate(p.x, p.y + 9);
+        c.fillStyle = '#ffe9b8';
+        c.shadowColor = GOLD;
+        c.shadowBlur = 10 * this.k;
+        c.beginPath(); c.ellipse(0, 0, 4.2, 3.2, 0, 0, 6.2832); c.fill();
+        for (let i = 0; i < 5; i++) { const a2 = -2.5 + i * 0.5; c.beginPath(); c.ellipse(Math.cos(a2) * 6.4, Math.sin(a2) * 5.2 - 0.5, 1.3, 1.9, a2 + 1.57, 0, 6.2832); c.fill(); }
+        c.restore();
+      }
+    }
+    // The portal.
+    const po = e.portal;
+    if (po.open > 0.01 && po.slot >= 0 && e.palms[po.slot]) {
+      const p = at(e.palms[po.slot]!, 0.5);
+      const R = 44 * po.open;
+      c.save();
+      c.translate(p.x, p.y + 4);
+      c.scale(1, 0.34);
+      const g = c.createRadialGradient(0, 0, 0, 0, 0, R);
+      g.addColorStop(0, 'rgba(255,250,235,0.95)');
+      g.addColorStop(0.35, 'rgba(255,214,140,0.75)');
+      g.addColorStop(1, 'rgba(255,214,140,0)');
+      c.globalCompositeOperation = 'lighter';
+      c.fillStyle = g;
+      c.beginPath(); c.arc(0, 0, R, 0, 6.2832); c.fill();
+      c.strokeStyle = 'rgba(255,236,196,0.9)';
+      c.lineWidth = 2;
+      for (let i = 0; i < 3; i++) {
+        c.beginPath(); c.arc(0, 0, R * (0.45 + i * 0.25), t * (2 + i) + i * 2, t * (2 + i) + i * 2 + 3.6); c.stroke();
+      }
+      c.restore();
+      // A column of light rising from it.
+      const lg = c.createLinearGradient(0, p.y - 150 * po.open, 0, p.y);
+      lg.addColorStop(0, 'rgba(255,226,170,0)');
+      lg.addColorStop(1, `rgba(255,226,170,${0.28 * po.open})`);
+      c.fillStyle = lg;
+      c.fillRect(p.x - R * 0.8, p.y - 150 * po.open, R * 1.6, 150 * po.open);
+    }
+    // Two gold bootprints.
+    for (const bp of e.bootprints) {
+      const palm = e.palms[bp.slot];
+      if (!palm) continue;
+      const p = at(palm, bp.rel);
+      c.save();
+      c.translate(p.x, p.y + 8);
+      c.fillStyle = GOLD;
+      c.shadowColor = GOLD;
+      c.shadowBlur = 12 * this.k;
+      c.beginPath(); c.ellipse(0, 0, 6.5, 3.4, 0, 0, 6.2832); c.fill();
+      c.beginPath(); c.ellipse(-8, 0.4, 2.6, 2.6, 0, 0, 6.2832); c.fill();
+      c.restore();
+    }
+  }
+}

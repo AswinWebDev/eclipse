@@ -1,0 +1,941 @@
+// The conductor. Owns the fixed-step loop and connects the pieces: input source
+// to cover tracker to engine, engine events to sound and picture, and the
+// campaign of OpenUI programs to the screen.
+import { AudioEngine } from '../audio/audio.ts';
+import { makeBot, type Bot } from '../game/bots.ts';
+import { CoverTracker, type CoverHand, type CoverTarget } from '../game/cover.ts';
+import { Engine } from '../game/engine.ts';
+import { getLayout, type LayoutDef } from '../game/layouts.ts';
+import { DT, W, H, clamp, hashString, rng, type Constellation, type EngineEvent, type PalmInput, type Pt } from '../game/types.ts';
+import { CameraHands, HandRegistry } from '../input/camera.ts';
+import { handContains, offeredHand, palmCenter, palmContour, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import { PointerInput } from '../input/pointer.ts';
+import { CHAMBERS, REPLAYS } from '../openui/fixtures.ts';
+import { validateProgram, type AcceptedProgram, type ProgramResult } from '../openui/validate.ts';
+import { eventLine, sceneLine } from './announce.ts';
+import { coachCue, looksOneHanded, sameCue, type CoachCue } from './coach.ts';
+import { SceneRenderer, type HandView } from '../render/scene.ts';
+import { fetchStatus, streamSky } from './generate.ts';
+import { IDLE_GEN, Store, type Origin, type ProgramInfo, type UIState } from './store.ts';
+
+/** What the OpenUI components need from the game. */
+export interface LawRuntime {
+  /** True inside the streaming candidate view, where nothing may register or act. */
+  preview: boolean;
+  register(id: string, el: HTMLElement): void;
+  unregister(id: string, el: HTMLElement): void;
+  subscribe(id: string, cb: () => void): () => void;
+  isCovered(id: string): boolean;
+  toggle(id: string): void;
+}
+
+interface Hand { id: number; lm: Landmarks }
+interface Elements { stage: HTMLElement; bg: HTMLCanvasElement; fg: HTMLCanvasElement; world: HTMLElement; ui: HTMLElement }
+
+const LAST_SKY_KEY = 'eclipse.lastSky';
+const params = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
+
+export class Game {
+  readonly store: Store<UIState>;
+  readonly audio = new AudioEngine();
+  readonly cover = new CoverTracker();
+  readonly runtime: LawRuntime;
+  readonly previewRuntime: LawRuntime;
+  engine: Engine | null = null;
+  camera: CameraHands;
+
+  private els: Elements | null = null;
+  private renderer: SceneRenderer | null = null;
+  private pointer: PointerInput | null = null;
+  private auto: { bot: Bot | null; style: 'pointer' | 'hands' | 'onehand' } | null = null;
+  private scale = 1;
+  private targets = new Map<string, HTMLElement>();
+  private wordSubs = new Map<string, Set<() => void>>();
+  private coveredCache: Record<string, boolean> = {};
+  private lockedCache: Record<string, boolean> = {};
+  private slots = new Map<number, number>();
+  private hands: Hand[] = [];
+  private busy = new Set<number>();
+  private raf = 0;
+  private last = 0;
+  private acc = 0;
+  private t = 0;
+  private frameNo = 0;
+  private fps = 60;
+  private wipe: { phase: 'none' | 'out' | 'in'; u: number; then: (() => void) | null } = { phase: 'none', u: 0, then: null };
+  private hint = -1;
+  private hintQueued = false;
+  private afterWin = -1;
+  private autoT = 0;
+  private credits = 0;
+  /** Most hands seen at once in this session; used to suggest one-hand play. */
+  private maxHands = 0;
+  private noHandTicks = 0;
+  private handsBackTicks = 0;
+  private countdownTicks = 0;
+  /** Test hook: synthetic hands vanish, as if tracking were lost. */
+  blind = false;
+  private lastAutoHands: Hand[] = [];
+  private timers: { t: number; done: () => void }[] = [];
+  private renderFailed = false;
+  private lastSaid = { text: '', t: -10, n: 0 };
+  private slowFrames = 0;
+  /** Development: ?noise=<px> adds tracking jitter and dropouts to the synthetic hands. */
+  noise = Number(params.get('noise') ?? 0) || 0;
+  /**
+   * Development: ?hand=<scale> sizes the synthetic hands. 1 is the size the game was first tuned with;
+   * a real hand at laptop distance measured about 2 in the first camera playtest.
+   */
+  handSize = clamp(Number(params.get('hand') ?? 1) || 1, 0.5, 3);
+  private simRegistry = new HandRegistry();
+  private simRandom = rng(20261215);
+  private simNow = 0;
+  private simDrop: number[] = [0, 0];
+  /** Development: ?inject=<fault> sends requests to the server even without a provider. */
+  readonly forceLive = params.has('inject');
+  /** Development: which deliberately bad response to ask the server for. */
+  inject: string | null = params.get('inject');
+  private genSeq = 0;
+  private genAbort: AbortController | null = null;
+  private usedIds: string[] = [];
+  private resumeChamber = 1;
+  private chambers: AcceptedProgram[] = [];
+  private dwell = new Map<Element, number>();
+  /** Characters of the current program streamed into the Renderer so far, or null when it is all in. */
+  private revealN: number | null = null;
+  /** Chambers whose program has already been streamed this session; they appear at once after that. */
+  private revealed = new Set<string>();
+  private ro: ResizeObserver | null = null;
+
+  constructor() {
+    const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.store = new Store<UIState>({
+      screen: 'title', inputMode: null, camera: 'off', cameraMessage: '', program: null, interlude: null, picker: false,
+      gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, sound: !params.has('mute'), music: !params.has('nomusic'), reducedMotion: reduced, flip: params.has('flip'),
+      inspector: params.has('inspect'), oneHand: false, solved: [], live: null,
+      debug: { tick: 0, frame: 0, fps: 60, pilot: '', flags: null, covered: {}, activeTarget: null, hands: 0, palms: 0, trackFps: 0, misses: 0 },
+      openui: {}, notice: null, hintSeen: false, loadNo: 0, suggestOneHand: false, coach: null, reveal: null, revealShown: -1, announce: [],
+    });
+    this.camera = new CameraHands(() => this.store.set({ camera: this.camera.state, cameraMessage: this.camera.message }));
+    const make = (preview: boolean): LawRuntime => ({
+      preview,
+      register: (id, el) => { if (!preview) this.targets.set(id, el); },
+      unregister: (id, el) => { if (!preview && this.targets.get(id) === el) this.targets.delete(id); },
+      subscribe: (id, cb) => {
+        let set = this.wordSubs.get(id);
+        if (!set) { set = new Set(); this.wordSubs.set(id, set); }
+        set.add(cb);
+        return () => { set!.delete(cb); };
+      },
+      isCovered: (id) => !preview && this.coveredCache[id] === true,
+      toggle: (id) => { if (!preview) this.toggleWord(id); },
+    });
+    this.runtime = make(false);
+    this.previewRuntime = make(true);
+    // Every authored program goes through the same gate as a model response.
+    for (const c of CHAMBERS) {
+      const r = validateProgram(c.source, { allowFinale: true });
+      if (!r.ok) throw new Error(`Fixture "${c.id}" was rejected: ${r.errors.join('; ')}`);
+      this.chambers.push(r);
+      this.usedIds.push(...r.ids.laws, ...r.ids.words);
+    }
+    this.audio.setEnabled(this.store.get().sound);
+    this.audio.setMusic(this.store.get().music);
+    void fetchStatus().then((live) => this.store.set({ live }));
+  }
+
+  // ---- lifecycle ---------------------------------------------------------
+
+  attach(els: Elements): void {
+    this.els = els;
+    this.renderer = new SceneRenderer(els.bg, els.fg);
+    this.pointer = new PointerInput(els.stage, (x, y) => this.toWorld(x, y));
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(els.stage);
+    this.resize();
+    document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('pagehide', this.onLeave);
+    window.addEventListener('keydown', this.onKey);
+    // Unattended modes: ?auto plays through the pointer path, ?sim through the hand-tracking path.
+    if (params.has('auto')) this.auto = { bot: null, style: 'pointer' };
+    else if (params.has('sim')) this.auto = { bot: null, style: params.get('sim') === 'one' ? 'onehand' : 'hands' };
+    if (this.auto && this.auto.style !== 'pointer') this.store.set({ inputMode: 'hands', screen: 'play', oneHand: this.auto.style === 'onehand' });
+    this.showChamber(this.startChamber(), false);
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+    if (this.auto?.style === 'pointer' || params.get('mode') === 'pointer') void this.begin('pointer');
+  }
+
+  detach(): void {
+    cancelAnimationFrame(this.raf);
+    this.ro?.disconnect();
+    this.pointer?.dispose();
+    this.camera.stop();
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    window.removeEventListener('pagehide', this.onLeave);
+    window.removeEventListener('keydown', this.onKey);
+  }
+
+  private startChamber(): number {
+    const want = params.get('scene');
+    const i = want ? CHAMBERS.findIndex((c) => c.id === want) : 0;
+    return i >= 0 ? i : 0;
+  }
+
+  private onVisibility = (): void => {
+    // Rebase time when the tab comes back, so the world never jumps.
+    this.last = performance.now();
+    this.acc = 0;
+  };
+  private onLeave = (): void => { this.camera.stop(); };
+  private onKey = (ev: KeyboardEvent): void => {
+    const tag = (ev.target as HTMLElement | null)?.tagName;
+    if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+    if (ev.key === 'i' || ev.key === 'I') this.store.set((s) => ({ inspector: !s.inspector }));
+    else if (ev.key === 'r' || ev.key === 'R') this.restart();
+    else if (ev.key === 'm' || ev.key === 'M') this.setSound(!this.store.get().sound);
+    else if (ev.key === 'b' || ev.key === 'B') this.setMusic(!this.store.get().music);
+    else if (ev.key === 'l' || ev.key === 'L') this.store.set((s) => ({ oneHand: !s.oneHand, suggestOneHand: false }));
+    else if ((ev.key === ' ' || /^[1-9]$/.test(ev.key)) && (ev.target === document.body || ev.target === this.els?.stage)) {
+      // Space with nothing focused toggles the first word; 1, 2 toggle the first or second.
+      const n = ev.key === ' ' ? 0 : Number(ev.key) - 1;
+      const id = this.store.get().program?.ids.words[n];
+      if (id && this.store.get().screen === 'play') { ev.preventDefault(); this.toggleWord(id); }
+    }
+  };
+
+  private resize(): void {
+    const els = this.els;
+    if (!els) return;
+    const r = els.stage.getBoundingClientRect();
+    this.scale = r.width / W;
+    els.world.style.transform = `scale(${this.scale})`;
+    els.ui.style.transform = `scale(${this.scale})`;
+    this.renderer?.resize(r.width, r.height);
+  }
+
+  private toWorld(clientX: number, clientY: number): Pt {
+    const r = this.els!.stage.getBoundingClientRect();
+    return { x: (clientX - r.left) / this.scale, y: (clientY - r.top) / this.scale };
+  }
+
+  // ---- player actions ----------------------------------------------------
+
+  async begin(mode: 'hands' | 'pointer'): Promise<void> {
+    this.audio.start();
+    this.audio.play('tick');
+    if (mode === 'hands') {
+      this.store.set({ inputMode: 'hands', notice: null });
+      const ok = await this.camera.start();
+      if (!ok) {
+        // Denied or missing: pointer play is offered straight away.
+        this.store.set({ inputMode: null, notice: `${this.camera.message} You can play with the pointer instead.` });
+        return;
+      }
+    } else {
+      this.camera.stop();
+      this.store.set({ inputMode: 'pointer', notice: null });
+    }
+    if (this.pointer) this.pointer.active = mode === 'pointer';
+    if (this.store.get().screen !== 'play') {
+      this.store.set({ screen: 'play' });
+      this.showChamber(this.startChamber(), false);
+    }
+  }
+
+  /** Camera off: release the device and carry on with the pointer. */
+  cameraOff(): void {
+    this.camera.stop();
+    this.store.set({ inputMode: 'pointer', tracking: { lost: false, countdown: 0 } });
+    if (this.pointer) this.pointer.active = true;
+    this.slots.clear();
+  }
+
+  setSound(on: boolean): void {
+    this.audio.start();
+    this.audio.setEnabled(on);
+    this.store.set({ sound: on });
+  }
+
+  setMusic(on: boolean): void {
+    this.audio.start();
+    this.audio.setMusic(on);
+    this.store.set({ music: on });
+  }
+
+  setFlip(flip: boolean): void {
+    this.store.set({ flip });
+    this.restart();
+  }
+
+  restart(): void {
+    const p = this.store.get().program;
+    if (!p || this.store.get().screen === 'title') return;
+    const acc = this.accepted(p);
+    this.transition(() => this.load(acc, p));
+  }
+
+  /** Back to the title, from the closing card. */
+  toTitle(): void {
+    this.transition(() => {
+      this.credits = 0;
+      this.store.set({ screen: 'title', inputMode: null, solved: [] });
+      this.camera.stop();
+      if (this.pointer) this.pointer.active = false;
+      this.showChamber(0, false);
+    });
+  }
+
+  goChamber(i: number): void {
+    if (this.store.get().screen === 'title') return;
+    this.transition(() => { this.credits = 0; this.store.set({ screen: 'play' }); this.showChamber(i, false); });
+  }
+
+  onward(): void {
+    const p = this.store.get().program;
+    if (!p) return;
+    const next = p.chamber >= 0 ? p.chamber + 1 : this.resumeChamber;
+    this.audio.play('tick');
+    this.goChamber(clamp(next, 0, CHAMBERS.length - 1));
+  }
+
+  replaySky(): void {
+    const p = this.store.get().program;
+    if (!p) return;
+    this.transition(() => this.load(this.accepted(p), { ...p, origin: p.chamber >= 0 ? p.origin : 'Replay' }));
+  }
+
+  openPicker(): void { this.audio.play('tick'); this.store.set({ picker: true, gen: IDLE_GEN }); }
+  closePicker(): void { this.cancelGeneration(); this.store.set({ picker: false, gen: IDLE_GEN }); }
+
+  toggleWord(id: string): void {
+    if (this.store.get().screen !== 'play' || this.wipe.phase !== 'none') return;
+    this.cover.toggle(id);
+    this.audio.play('lock');
+  }
+
+  /** The inspector's "apply": the edited program goes through the full gate. */
+  applySource(source: string): ProgramResult {
+    const r = validateProgram(source, { allowFinale: true });
+    if (r.ok) this.transition(() => this.load(r, { origin: 'Edited', title: 'Edited sky', chamber: -1 }));
+    return r;
+  }
+
+  lastSky(): { source: string; constellation: Constellation } | null {
+    try {
+      const raw = localStorage.getItem(LAST_SKY_KEY);
+      return raw ? (JSON.parse(raw) as { source: string; constellation: Constellation }) : null;
+    } catch { return null; }
+  }
+
+  // ---- another sky -------------------------------------------------------
+
+  cancelGeneration(): void {
+    this.genSeq++;
+    this.genAbort?.abort();
+    this.genAbort = null;
+  }
+
+  /**
+   * @param source 'live' asks the provider; 'replay' plays a checked-in program;
+   *               'last' replays the most recent live sky exactly.
+   */
+  async generate(constellation: Constellation, source: 'live' | 'replay' | 'last' = 'live'): Promise<void> {
+    this.cancelGeneration();
+    const requestId = this.genSeq;
+    const seed = Math.floor(Math.random() * 1e9);
+    const abort = new AbortController();
+    this.genAbort = abort;
+    let label: 'Live' | 'Replay' | 'Test' = source === 'live' ? 'Live' : 'Replay';
+    const patch = (g: Partial<UIState['gen']>): void => { if (requestId === this.genSeq) this.store.set((s) => ({ gen: { ...s.gen, ...g } })); };
+    this.store.set({ gen: { ...IDLE_GEN, status: 'streaming', constellation, label, requestId, seed } });
+    // A replay is never described as a model at work.
+    this.say(source === 'live' ? 'Writing the law.' : 'Replaying a stored law.');
+    const campaignIds = this.chambers.flatMap((c) => [...c.ids.laws, ...c.ids.words]);
+    try {
+      let text = '';
+      let provider = 'checked-in replay', model = '';
+      let ms = 0;
+      if (source === 'live') {
+        const out = await streamSky({ constellation, seed, previousIds: this.usedIds, inject: this.inject ?? undefined }, abort.signal, (full) => patch({ text: full }));
+        text = out.text; provider = out.meta.provider; model = out.meta.model; ms = out.meta.ms;
+        // Injected faults are never presented as live model output.
+        if (provider === 'fault injection') { label = 'Test'; patch({ label }); }
+      } else {
+        const stored = source === 'last' ? this.lastSky() : null;
+        const src = stored?.source ?? REPLAYS.find((r) => r.constellation === constellation)?.source ?? '';
+        if (stored) provider = 'your last live sky';
+        // Replays stream too, so the candidate view behaves the same way.
+        for (let i = 0; i < src.length && requestId === this.genSeq; i += 4) {
+          text = src.slice(0, i + 4);
+          patch({ text });
+          await this.wait(0.02);
+        }
+      }
+      if (requestId !== this.genSeq) return;
+      patch({ status: 'checking', text, provider, model, ms });
+      const result = validateProgram(text, { previousIds: source === 'live' ? this.usedIds : campaignIds });
+      if (!result.ok) {
+        patch({ status: 'failed', errors: [`Rejected at the ${result.stage} check.`, ...result.errors] });
+        this.say('This sky was not accepted. The current world is unchanged.');
+        return;
+      }
+      patch({ status: 'accepted' });
+      this.say('Accepted. The sky is turning.');
+      if (source === 'live' && label === 'Live') {
+        this.usedIds.push(...result.ids.laws, ...result.ids.words);
+        try { localStorage.setItem(LAST_SKY_KEY, JSON.stringify({ source: result.source, constellation })); } catch { /* storage is optional */ }
+      }
+      await this.wait(1.1);
+      if (requestId !== this.genSeq) return;
+      const cur = this.store.get().program;
+      if (cur && cur.chamber >= 0) this.resumeChamber = cur.chamber + (this.store.get().solved.includes(CHAMBERS[cur.chamber].id) ? 1 : 0);
+      // World and law are swapped together, at a tick boundary, under the eclipse.
+      this.transition(() => {
+        this.load(result, { origin: label, title: `Another sky: ${constellation}`, chamber: -1, provider, model, constellation, seed });
+        this.store.set({ picker: false });
+      });
+    } catch (err) {
+      if (abort.signal.aborted || requestId !== this.genSeq) return;
+      patch({ status: 'failed', errors: [String((err as Error)?.message ?? err)] });
+      this.say('This sky could not be written. The current world is unchanged.');
+    }
+  }
+
+  /**
+   * For screen readers: the canvases are hidden from them, so what happens in
+   * the world is added to a polite log as a short line.
+   */
+  private say(text: string | null): void {
+    if (!text) return;
+    // The same line again within a few seconds (a gate bumped repeatedly) is not repeated.
+    if (text === this.lastSaid.text && this.t - this.lastSaid.t < 4) return;
+    const n = this.lastSaid.n + 1;
+    this.lastSaid = { text, t: this.t, n };
+    // Each line is its own node, so two events in one tick are both read, in order.
+    this.store.set((s) => ({ announce: [...s.announce.slice(-5), { n, text }] }));
+  }
+
+  // ---- scenes ------------------------------------------------------------
+
+  private accepted(p: ProgramInfo): AcceptedProgram {
+    return { ok: true, source: p.source, scene: p.scene, tree: p.tree, ids: p.ids, sceneId: p.sceneId, solveTicks: p.solveTicks };
+  }
+
+  private showChamber(i: number, _fromTransition: boolean): void {
+    const c = CHAMBERS[i];
+    this.load(this.chambers[i], { origin: 'Fixture', title: c.title, chamber: i });
+  }
+
+  private load(acc: AcceptedProgram, info: Partial<ProgramInfo> & { origin: Origin; title: string; chamber: number }): void {
+    const st = this.store.get();
+    this.engine = new Engine(acc.scene, { flip: st.flip });
+    this.cover.reset();
+    for (const id of Object.keys(this.coveredCache)) this.notifyWord(id, false);
+    this.coveredCache = {};
+    this.lockedCache = {};
+    this.slots.clear();
+    this.hint = -1;
+    this.hintQueued = false;
+    this.afterWin = -1;
+    this.credits = 0;
+    const seed = info.seed ?? hashString(acc.sceneId) % 100000;
+    if (this.pointer) {
+      this.pointer.dir = handDir(this.engine.layout);
+      this.pointer.engaged = false;
+      const sp = this.engine.layout.spawn;
+      this.pointer.place(clamp(sp.x + (sp.mode === 'drift' ? 0 : this.engine.layout.dir * 240), 160, W - 160), 690);
+      this.pointer.engaged = false;
+    }
+    if (this.auto) this.auto.bot = makeBot(acc.scene, true, st.flip);
+    // The first time a chamber opens, its program streams into the OpenUI Renderer and the
+    // law assembles from it. The world waits until the whole program is in.
+    const stream = info.origin === 'Fixture' && st.screen === 'play' && !this.revealed.has(acc.sceneId);
+    if (stream) this.revealed.add(acc.sceneId);
+    this.revealN = stream ? 0 : null;
+    this.audio.setDrone(acc.scene.goal.type === 'escape' ? 0.55 : 1);
+    // Each kind of place has its own key; a new law over the same place keeps it.
+    this.audio.setMood(this.engine.layout.base);
+    this.audio.setTension(false);
+    this.store.set({
+      program: { ...acc, seed, ...info, source: acc.source, scene: acc.scene, tree: acc.tree, ids: acc.ids, sceneId: acc.sceneId, solveTicks: acc.solveTicks },
+      interlude: null, gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, loadNo: st.loadNo + 1, coach: null, reveal: this.revealN, revealShown: stream ? st.loadNo + 1 : -1,
+    });
+    if (this.store.get().screen === 'play') this.say(sceneLine(info.title, acc.scene));
+  }
+
+  private transition(then: () => void): void {
+    if (this.store.get().interlude) this.store.set({ interlude: null });
+    if (this.store.get().reducedMotion) { then(); return; }
+    this.wipe = { phase: 'out', u: this.wipe.u, then };
+  }
+
+  // ---- loop --------------------------------------------------------------
+
+  private frame = (now: number): void => {
+    this.raf = requestAnimationFrame(this.frame);
+    // A frame timestamp can be slightly older than the last rebase; time never runs backwards.
+    const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
+    this.last = now;
+    if (document.hidden) return;
+    this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.05;
+    this.govern(dt);
+    this.update(dt);
+    try {
+      this.render(dt);
+    } catch (err) {
+      // A drawing error must never stop the game; report it once and carry on.
+      if (!this.renderFailed) { this.renderFailed = true; console.error('ECLIPSE render error', err); }
+    }
+    if (this.store.get().inspector && this.frameNo % 12 === 0) this.publishDebug();
+  };
+
+  /** Steps the picture quality down if the machine cannot hold about 40 frames a second. */
+  private govern(dt: number): void {
+    // Frames of 0.09 s or more mean a background tab, not a slow machine.
+    if (dt <= 0 || dt >= 0.09 || !this.renderer || this.renderer.quality === 0) return;
+    this.slowFrames = dt > 1 / 40 ? this.slowFrames + 1 : Math.max(0, this.slowFrames - 2);
+    if (this.slowFrames > 150) {
+      this.slowFrames = 0;
+      this.renderer.setQuality(this.renderer.quality - 1);
+      this.resize();
+    }
+  }
+
+  /**
+   * For unattended checks: run the loop for a span of game time regardless of
+   * how the browser is throttling animation frames, then draw once.
+   */
+  advance(seconds: number): Record<string, unknown> {
+    const n = Math.max(1, Math.round(seconds / DT));
+    for (let i = 0; i < n; i++) { this.update(DT); if (i % 2 === 1) this.render(DT * 2); }
+    this.render(DT);
+    this.last = performance.now();
+    return this.snapshot();
+  }
+
+  /** A pause measured in game time, so it also runs under `advance`. */
+  private wait(seconds: number): Promise<void> {
+    return new Promise((done) => { this.timers.push({ t: seconds, done }); });
+  }
+
+  private update(dt: number): void {
+    this.t += dt;
+    this.frameNo++;
+    const st = this.store.get();
+    if (this.timers.length) {
+      for (const tm of this.timers) tm.t -= dt;
+      const due = this.timers.filter((tm) => tm.t <= 0);
+      this.timers = this.timers.filter((tm) => tm.t > 0);
+      due.forEach((tm) => tm.done());
+    }
+
+    // Transition eclipse.
+    if (this.wipe.phase === 'out') {
+      this.wipe.u = Math.min(1, this.wipe.u + dt / 0.42);
+      if (this.wipe.u >= 1) { const f = this.wipe.then; this.wipe = { phase: 'in', u: 1, then: null }; f?.(); }
+    } else if (this.wipe.phase === 'in') {
+      this.wipe.u = Math.max(0, this.wipe.u - dt / 0.6);
+      if (this.wipe.u <= 0) this.wipe.phase = 'none';
+    }
+    if (this.hint >= 0) { this.hint += dt / 1.7; if (this.hint >= 1) this.hint = -1; }
+    this.credits += ((st.screen === 'credits' ? 1 : 0) - this.credits) * Math.min(1, dt * 1.2);
+
+    // Interlude countdown to the next chamber.
+    if (st.interlude && !st.picker && st.gen.status === 'idle' && this.wipe.phase === 'none') {
+      this.autoT -= dt;
+      const left = Math.ceil(this.autoT);
+      if (left !== st.interlude.auto) this.store.set({ interlude: { auto: Math.max(0, left) } });
+      if (this.autoT <= 0) this.onward();
+    }
+
+    // The chamber's program streams in at about 110 characters a second, taking at most 1.8 s.
+    if (this.revealN !== null && this.wipe.phase !== 'out') {
+      const total = st.program?.source.length ?? 0;
+      const was = Math.floor(this.revealN);
+      this.revealN += dt * Math.max(110, total / 1.8);
+      if (this.revealN >= total) { this.revealN = null; this.store.set({ reveal: null }); }
+      else if (Math.floor(this.revealN) - was >= 1) this.store.set({ reveal: Math.floor(this.revealN) });
+    }
+
+    this.acc += dt;
+    let n = 0;
+    while (this.acc >= DT - 1e-9 && n < 5) { this.tick(); this.acc -= DT; n++; }
+    if (n === 5) this.acc = 0; // capped catch-up after a long frame
+  }
+
+  private sampleHands(st: UIState): Hand[] {
+    const e = this.engine;
+    // The closing title keeps the palm, and its bootprints, on screen.
+    if (st.screen === 'title' || !e) return [];
+    if (this.auto?.bot) return this.autoHands(e);
+    if (st.inputMode === 'pointer' && this.pointer) {
+      this.pointer.update(e.layout.liftTop + 6);
+      return this.pointer.engaged ? [{ id: 0, lm: this.pointer.hand() }] : [];
+    }
+    if (st.inputMode === 'hands') return this.camera.hands().map((h) => ({ id: h.id, lm: h.lm }));
+    return [];
+  }
+
+  /** Unattended play: the reference player drives the same input path a person uses. */
+  private autoHands(e: Engine): Hand[] {
+    const a = this.auto!;
+    // While the world is frozen the reference player holds still, like a person would.
+    const tr = this.store.get().tracking;
+    if (this.blind && a.style !== 'pointer') return [];
+    if (tr.lost || tr.countdown > 0) return this.lastAutoHands;
+    const f = a.bot!(e);
+    const out: Hand[] = [];
+    const pts = f.palms[0]?.pts;
+    const palmAt = pts ? { x: (pts[0].x + pts[pts.length - 1].x) / 2, y: pts[0].y } : null;
+    const words = e.scene.laws.map((l) => l.phrase.id);
+    if (a.style === 'pointer') {
+      if (palmAt && this.pointer) { this.pointer.place(palmAt.x, palmAt.y); out.push({ id: 0, lm: this.pointer.hand() }); }
+      if (!e.escapeLatched) for (const id of words) if (this.cover.get(id).covered !== (f.covered[id] === true)) this.cover.toggle(id);
+      return out;
+    }
+    // The word a hand should be on: in one-hand play, the first whose lock is not yet what is wanted;
+    // with two hands, the latest word that is wanted covered (a hand moves on from the first law to the second).
+    const wordId = a.style === 'onehand'
+      ? words.find((id) => this.cover.get(id).locked !== (f.covered[id] === true))
+      : words.filter((id) => f.covered[id] === true).pop();
+    const want = wordId ? f.covered[wordId] === true : false;
+    // Hands: synthetic upright hands go through the tracking path.
+    if (this.blind) return [];
+    const size = this.handSize;
+    const probe = palmContour(uprightHand(0, 0, 1, size));
+    const mid = (probe[0].x + probe[probe.length - 1].x) / 2;
+    const top = probe[Math.floor(probe.length / 2)].y;
+    const el = wordId ? this.targets.get(wordId) : null;
+    const overWord = (id: number, side: 1 | -1): void => {
+      const r = this.rectOf(el!);
+      out.push({ id, lm: uprightHand(r.x + r.w / 2, r.y + r.h / 2 + 30 * size, side, size) });
+    };
+    if (a.style === 'onehand') {
+      // One hand does both jobs: dwell on the word until it locks, then go and catch.
+      if (el && wordId && !e.escapeLatched) overWord(1, 1);
+      else if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
+    } else {
+      if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
+      if (want && el) overWord(2, -1);
+    }
+    this.lastAutoHands = this.noise > 0 ? this.throughTracker(out) : out;
+    return this.lastAutoHands;
+  }
+
+  /**
+   * Makes the synthetic hands behave like camera detections: every landmark
+   * jitters, a hand occasionally drops out for a few frames, and the result goes
+   * through the same identity matching, smoothing and coasting as real tracking.
+   */
+  private throughTracker(hands: Hand[]): Hand[] {
+    const r = this.simRandom;
+    const n = this.noise;
+    this.simNow += 1000 / 60;
+    const dets: Landmarks[] = [];
+    hands.forEach((h, i) => {
+      if (this.simDrop[i] > 0) { this.simDrop[i]--; return; }
+      if (r() < 0.012) { this.simDrop[i] = 1 + Math.floor(r() * 7); return; }
+      const ox = (r() - 0.5) * n * 1.5, oy = (r() - 0.5) * n * 1.5;
+      dets.push(h.lm.map((p) => ({ x: p.x + ox + (r() - 0.5) * n, y: p.y + oy + (r() - 0.5) * n })));
+    });
+    return this.simRegistry.update(dets, this.simNow).map((h) => ({ id: h.id, lm: h.lm }));
+  }
+
+  private rectOf(el: HTMLElement): { x: number; y: number; w: number; h: number } {
+    const s = this.els!.stage.getBoundingClientRect(), r = el.getBoundingClientRect();
+    return { x: (r.left - s.left) / this.scale, y: (r.top - s.top) / this.scale, w: r.width / this.scale, h: r.height / this.scale };
+  }
+
+  private measureTargets(): CoverTarget[] {
+    const out: CoverTarget[] = [];
+    const current = this.store.get().program?.ids.words ?? [];
+    for (const [id, el] of this.targets) if (el.isConnected && current.includes(id)) out.push({ id, rect: this.rectOf(el) });
+    return out;
+  }
+
+  private tick(): void {
+    const st = this.store.get();
+    const e = this.engine;
+    const hands = this.sampleHands(st);
+    this.hands = hands;
+    if (st.inputMode === 'hands' && st.screen !== 'title') this.updateDwell(hands);
+    const blocked = st.screen === 'title' || !e || this.wipe.phase !== 'none' || st.picker || this.revealN !== null;
+    if (blocked) {
+      // The title keeps the astronaut adrift; nothing else moves.
+      if (e && st.screen === 'title') e.step({ palms: [], covered: {} });
+      this.updateCoach(null);
+      return;
+    }
+    // A frozen world has its own, larger prompt.
+    if (st.inputMode === 'hands' && st.screen === 'play' && this.trackingFrozen(hands, e)) { this.updateCoach(null); return; }
+
+    // Which words are covered.
+    const targets = this.measureTargets();
+    const asCover: CoverHand[] = st.inputMode === 'hands' ? hands.map((h) => {
+      const c = palmCenter(h.lm);
+      return { id: h.id, cx: c.x, cy: c.y, contains: (x, y) => handContains(h.lm, x, y) };
+    }) : [];
+    this.maxHands = Math.max(this.maxHands, hands.length);
+    // A second hand has turned up, so the one-hand suggestion no longer applies.
+    if (hands.length >= 2 && st.suggestOneHand) this.store.set({ suggestOneHand: false });
+    // Hold to cover by default; in one-hand play a long hold locks the word instead.
+    this.busy = this.cover.update(targets, asCover, st.inputMode === 'hands' && st.oneHand);
+    this.syncWords();
+
+    // Free hands become palms.
+    const live = new Set(hands.map((h) => h.id));
+    for (const id of [...this.slots.keys()]) if (!live.has(id)) this.slots.delete(id);
+    const palms: PalmInput[] = [];
+    for (const h of hands) {
+      if (this.busy.has(h.id)) continue;
+      const slot = this.slotFor(h.id, e);
+      if (slot >= 0) palms.push({ slot, pts: palmContour(h.lm) });
+    }
+    const events = e.step({ palms, covered: this.cover.covered() });
+    if (events.length) this.onEvents(events, e);
+    this.updateCoach(e);
+
+    if (this.afterWin > 0 && --this.afterWin === 0) this.afterRescue(e);
+  }
+
+  /**
+   * Shows where a hand should go once the astronaut has waited a moment for one.
+   * Hands only: a pointer is a palm from the first move, so it needs no telling.
+   */
+  private updateCoach(e: Engine | null): void {
+    const st = this.store.get();
+    let cue: CoachCue | null = null;
+    if (e && st.inputMode === 'hands' && st.screen === 'play' && !st.interlude) {
+      const wordId = e.scene.laws[0]?.phrase.id;
+      const s = { holding: this.busy.size > 0, oneHand: st.oneHand, locked: wordId ? this.cover.get(wordId).locked : false, maxHands: this.maxHands };
+      cue = coachCue(e, s);
+      // One hand on the word and never a second one in view: two-hand play cannot go on from here.
+      if (!st.suggestOneHand && looksOneHanded(e, s)) this.store.set({ suggestOneHand: true });
+    }
+    if (sameCue(cue, st.coach)) return;
+    this.store.set({ coach: cue });
+    if (cue) this.say(`${cue.text}: ${cue.y < 450 ? 'beside' : 'below'} the astronaut.`);
+  }
+
+  private slotFor(id: number, e: Engine): number {
+    const have = this.slots.get(id);
+    if (have != null) return have;
+    const taken = new Set(this.slots.values());
+    // A returning hand takes over the slot that is carrying the astronaut.
+    const carrying = e.pilot.mode === 'palm' || e.pilot.mode === 'exit' ? e.pilot.slot : -1;
+    const slot = carrying >= 0 && !taken.has(carrying) ? carrying : !taken.has(0) ? 0 : !taken.has(1) ? 1 : -1;
+    if (slot >= 0) this.slots.set(id, slot);
+    return slot;
+  }
+
+  /**
+   * Freeze on tracking loss; resume with a short countdown once a hand is back.
+   * The camera module already coasts a lost hand for about 0.4 s, so an empty
+   * list here means the hand has really gone.
+   */
+  private trackingFrozen(hands: Hand[], e: Engine): boolean {
+    const st = this.store.get();
+    if (e.won) return false;
+    const tr = st.tracking;
+    const seen = hands.length > 0;
+    this.noHandTicks = seen ? 0 : this.noHandTicks + 1;
+    // The hand that was carrying the astronaut has vanished (not merely moved to a word).
+    const carrierGone = e.pilot.mode === 'palm' && ![...this.slots.entries()].some(([id, slot]) => slot === e.pilot.slot && hands.some((h) => h.id === id));
+    // Only freeze when it matters: the astronaut is falling, being carried, or waiting to let go.
+    // A chamber that needs no palm (a bridge to stop, a gate to hold) plays on with no hand in view.
+    const atRisk = e.pilot.mode === 'air' || e.pilot.mode === 'palm' || e.pilot.mode === 'step' || e.pilot.mode === 'drift';
+    if (!tr.lost && tr.countdown === 0) {
+      if ((this.noHandTicks > 18 && atRisk) || carrierGone) { this.handsBackTicks = 0; this.store.set({ tracking: { lost: true, countdown: 0 } }); this.say('Show a hand to continue. The world is paused. Nothing is lost.'); return true; }
+      return false;
+    }
+    if (tr.lost) {
+      this.handsBackTicks = seen ? this.handsBackTicks + 1 : 0;
+      if (this.handsBackTicks > 18) { this.countdownTicks = 0; this.store.set({ tracking: { lost: false, countdown: 3 } }); this.audio.play('tick'); }
+      return true;
+    }
+    // Counting down.
+    if (this.noHandTicks > 12) { this.handsBackTicks = 0; this.store.set({ tracking: { lost: true, countdown: 0 } }); return true; }
+    this.countdownTicks++;
+    const left = 3 - Math.floor(this.countdownTicks / 26);
+    if (left <= 0) {
+      // Hand the astronaut to whichever free hand came back.
+      for (const id of [...this.slots.keys()]) if (!hands.some((h) => h.id === id)) this.slots.delete(id);
+      this.store.set({ tracking: { lost: false, countdown: 0 } });
+      this.say('The world moves again.');
+      return false;
+    }
+    if (left !== tr.countdown) { this.store.set({ tracking: { lost: false, countdown: left } }); this.audio.play('tick'); }
+    return true;
+  }
+
+  /** In hands mode, holding a fingertip over a button presses it. */
+  private updateDwell(hands: Hand[]): void {
+    const world = this.els?.ui;
+    if (!world) return;
+    const buttons = world.querySelectorAll<HTMLElement>('[data-dwell]');
+    if (!buttons.length) { this.dwell.clear(); return; }
+    for (const b of buttons) {
+      const r = this.rectOf(b);
+      const over = hands.some((h) => {
+        const tip = h.lm[8], c = palmCenter(h.lm);
+        const inside = (p: Pt): boolean => p.x >= r.x - 10 && p.x <= r.x + r.w + 10 && p.y >= r.y - 10 && p.y <= r.y + r.h + 10;
+        return inside(tip) || inside(c);
+      });
+      const v = over ? (this.dwell.get(b) ?? 0) + 1 : 0;
+      this.dwell.set(b, v);
+      b.style.setProperty('--dwell', String(Math.min(1, v / 54)));
+      if (v === 54) { this.dwell.set(b, -40); b.click(); }
+    }
+  }
+
+  private notifyWord(id: string, covered: boolean): void {
+    this.coveredCache[id] = covered;
+    this.wordSubs.get(id)?.forEach((f) => f());
+  }
+
+  /** Push the tracker's state to the word elements; play the sound that goes with a change. */
+  private syncWords(): void {
+    for (const [id, el] of this.targets) {
+      const w = this.cover.get(id);
+      el.style.setProperty('--dwell', w.covered ? '1' : w.progress.toFixed(3));
+      el.style.setProperty('--lock', w.lockProgress.toFixed(3));
+      if (el.dataset.locked !== String(w.locked)) el.dataset.locked = String(w.locked);
+      const active = w.hand >= 0 || w.covered;
+      if (el.dataset.active !== String(active)) el.dataset.active = String(active);
+      if ((this.coveredCache[id] === true) !== w.covered) {
+        this.notifyWord(id, w.covered);
+        this.audio.play(w.covered ? 'inhale' : 'exhale');
+        if (w.covered) { this.hint = -1; this.store.set({ hintSeen: true }); }
+      }
+      if ((this.lockedCache[id] === true) !== w.locked) {
+        this.lockedCache[id] = w.locked;
+        if (w.locked && this.store.get().inputMode === 'hands') this.audio.play('lock');
+      }
+    }
+  }
+
+  private onEvents(events: EngineEvent[], e: Engine): void {
+    this.renderer?.onEvents(events, e);
+    for (const ev of events) {
+      this.say(eventLine(ev, e.scene));
+      switch (ev.type) {
+        case 'law_on': case 'law_off':
+          if (ev.type === 'law_on') this.audio.musicCue('law_on');
+          this.audio.setTension(Object.values(e.covered).some(Boolean));
+          break;
+        case 'fall': this.audio.play('whistle'); break;
+        case 'land': this.audio.play('thump'); this.audio.play('suit'); if (ev.slot != null) this.audio.musicCue('catch'); break;
+        case 'fallthrough': this.audio.play('pass'); break;
+        case 'bounce': this.audio.play('bounce'); break;
+        case 'miss':
+          this.audio.play('rewind');
+          this.audio.musicCue('miss');
+          this.hintQueued = true;
+          // Someone playing with a single hand keeps losing the law when they reach for the catch.
+          if (this.store.get().inputMode === 'hands' && !this.store.get().oneHand && this.maxHands <= 1 && e.misses >= 2) this.store.set({ suggestOneHand: true });
+          break;
+        case 'rewind_done': {
+          // After a miss with the law still standing, a small eclipse crosses the word.
+          const id = e.scene.laws[0]?.phrase.id;
+          if (this.hintQueued && id && !this.cover.get(id).covered) this.hint = 0;
+          this.hintQueued = false;
+          break;
+        }
+        case 'footstep': case 'board': case 'alight': this.audio.play('step'); break;
+        case 'bell': this.audio.play('bell'); break;
+        case 'gate_open': this.audio.play('gate'); break;
+        case 'bridge_start': this.audio.play('tick'); break;
+        case 'bridge_lock': this.audio.play('clack'); break;
+        case 'escape_latch': {
+          const id = e.scene.laws[0]?.phrase.id;
+          if (id) this.cover.latch(id);
+          this.audio.play('portal');
+          this.audio.setDrone(0.25);
+          break;
+        }
+        case 'salute': this.audio.play('suit'); break;
+        case 'vanish': this.audio.play('vanish'); this.audio.play('step'); break;
+        case 'win': {
+          if (e.scene.goal.type !== 'escape' && e.scene.goal.type !== 'ring_bell') this.audio.play('win');
+          this.audio.musicCue('win');
+          this.afterWin = e.scene.goal.type === 'escape' ? 150 : 120;
+          break;
+        }
+      }
+    }
+  }
+
+  private afterRescue(e: Engine): void {
+    const p = this.store.get().program;
+    if (!p) return;
+    const solved = p.chamber >= 0 ? [...new Set([...this.store.get().solved, CHAMBERS[p.chamber].id])] : this.store.get().solved;
+    if (e.scene.goal.type === 'escape') {
+      this.audio.setDrone(0);
+      this.audio.setMood('credits');
+      this.store.set({ solved, screen: 'credits' });
+      this.say('ECLIPSE, by Aswin Vinod. Built with OpenUI.');
+      return;
+    }
+    this.autoT = this.auto ? 2.5 : 12;
+    this.store.set({ solved, interlude: { auto: Math.ceil(this.autoT) } });
+    const next = p.chamber < 0 ? 'Back to the journey' : p.chamber === CHAMBERS.length - 1 ? 'Finish' : 'Onward';
+    this.say(`What next: ${next}, or Another sky.`);
+  }
+
+  private render(dt: number): void {
+    const st = this.store.get();
+    const e = this.engine;
+    const views: HandView[] = [];
+    if (st.screen !== 'title') {
+      for (const h of this.hands) {
+        const busy = this.busy.has(h.id);
+        const slot = this.slots.get(h.id) ?? -1;
+        views.push({ id: h.id, lm: h.lm, role: busy ? 'cover' : slot >= 0 ? 'palm' : 'idle', slot, contour: !busy && slot >= 0 ? palmContour(h.lm) : null });
+      }
+    }
+    const targets = this.measureTargets().map((t) => ({ ...t, covered: this.coveredCache[t.id] === true }));
+    this.renderer?.draw({
+      t: this.t, dt, engine: e, hands: views, targets, reducedMotion: st.reducedMotion,
+      wipe: easeInOut(this.wipe.u), hint: this.hint, lost: st.tracking.lost || st.tracking.countdown > 0, guide: st.coach,
+      credits: this.credits, seed: st.program?.seed ?? 1,
+    });
+    // The word and the astronaut's visor pulse together.
+    this.els?.world.style.setProperty('--pulse', String(Math.max(0, Math.sin(this.t * 3.2)) ** 3));
+  }
+
+  private publishDebug(): void {
+    const e = this.engine;
+    const active = [...this.targets.keys()].find((id) => this.cover.get(id).hand >= 0 || this.cover.get(id).covered) ?? null;
+    this.store.set({
+      debug: {
+        tick: e?.tick ?? 0, frame: this.frameNo, fps: Math.round(this.fps), pilot: e?.pilot.mode ?? '', flags: e?.flags ?? null,
+        covered: this.cover.covered(), activeTarget: active, hands: this.hands.length, palms: e?.palms.filter(Boolean).length ?? 0,
+        trackFps: this.camera.fps, misses: e?.misses ?? 0,
+      },
+    });
+  }
+
+  /** Snapshot for automated checks. Contains no camera data. */
+  snapshot(): Record<string, unknown> {
+    const e = this.engine, st = this.store.get();
+    return {
+      screen: st.screen, mode: st.inputMode, chamber: st.program?.chamber, title: st.program?.title, origin: st.program?.origin,
+      tick: e?.tick, pilot: e ? { mode: e.pilot.mode, x: Math.round(e.pilot.x), y: Math.round(e.pilot.y), emote: e.pilot.emote } : null,
+      won: e?.won, misses: e?.misses, flags: e?.flags, covered: this.cover.covered(), solved: st.solved,
+      targets: this.measureTargets().map((t) => ({ id: t.id, x: Math.round(t.rect.x), y: Math.round(t.rect.y), w: Math.round(t.rect.w), h: Math.round(t.rect.h) })),
+      coach: st.coach, want: e?.want ?? null, suggestOneHand: st.suggestOneHand, oneHand: st.oneHand,
+      hands: this.hands.length, interlude: st.interlude, gen: st.gen.status, fps: Math.round(this.fps), camera: st.camera, quality: this.renderer?.quality,
+    };
+  }
+}
+
+const easeInOut = (u: number): number => u * u * (3 - 2 * u);
+
+/** Fingers point toward the ledge the astronaut boards from or steps on to. */
+function handDir(L: LayoutDef): 1 | -1 {
+  const p = L.platforms.find((q) => q.board || q.alight) ?? L.platforms[0];
+  return p && (p.x0 + p.x1) / 2 > W / 2 ? 1 : -1;
+}
+
+export { H as WORLD_H, W as WORLD_W, getLayout, offeredHand };
