@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "ECLIPSE: cover a word with one hand to rewrite a law of physics, then catch a falling astronaut with the other. Built with OpenUI.",
-  "author": "Aswin Vinod",
+  "author": "Ash",
   "scripts": {
     "assets": "node scripts/fetch-assets.mjs",
     "predev": "node scripts/fetch-assets.mjs",

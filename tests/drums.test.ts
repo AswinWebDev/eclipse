@@ -56,7 +56,7 @@ describe('reading a strike', () => {
     expect(slap(new StrikeReader(), { x: 1300, y: 300 }, 1, 190, 6)).toEqual([]);
   });
 
-  // A real beat does not stop on the drum: it goes through and stops below (Aswin, 16 December).
+  // A real beat does not stop on the drum: it goes through and stops below (Ash, 16 December).
   const through = (r: StrikeReader, d: { x: number; y: number; r: number }, size: number, dx = 0, frames = 8, from = 200 * size, below = 260 * size): number[] => {
     const out: number[] = [];
     const y0 = d.y - from, y1 = d.y + below;

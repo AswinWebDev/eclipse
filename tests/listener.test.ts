@@ -208,7 +208,7 @@ describe('reading what each place said', () => {
   });
 });
 
-describe('a different sky each time (Aswin, 16 December: "always the aurora")', () => {
+describe('a different sky each time (Ash, 16 December: "always the aurora")', () => {
   it('each listening offers the star different ideas, drawn by the seed', () => {
     const draws = [1, 2, 3, 4, 5, 6].map((seed) => inspiration(seed, []).ideas.join('|'));
     expect(new Set(draws).size).toBe(6);

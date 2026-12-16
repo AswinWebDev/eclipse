@@ -5,7 +5,7 @@ import type { Pt } from '../game/types.ts';
 
 const dist = (a: Pt, b: Pt): number => Math.hypot(a.x - b.x, a.y - b.y);
 
-/** Tuning for real hands. Check against Aswin's hands before changing. */
+/** Tuning for real hands. Check against Ash's hands before changing. */
 export const SIGN = {
   /** A finger is up when its tip is this much farther from the wrist than its middle joint. */
   extend: 1.12,
@@ -67,7 +67,7 @@ export class SignReader {
 }
 
 /**
- * Tuning for drum strikes. Aswin's first real-hand try (16 December): beats only
+ * Tuning for drum strikes. Ash's first real-hand try (16 December): beats only
  * counted sometimes. A strike used to count only where the hand stopped, and only
  * if it stopped on the drum, but a real beat goes through the drum and stops below
  * it. Now the moment a fast palm passes down through a drum's skin is the strike,
@@ -140,7 +140,7 @@ export class StrikeReader {
   }
 }
 
-/** Tuning for pinches. Check against Aswin's hands before changing. */
+/** Tuning for pinches. Check against Ash's hands before changing. */
 export const PINCH = {
   /** Thumb tip and index tip closer than this (in hand scales) close the pinch... */
   close: 0.33,

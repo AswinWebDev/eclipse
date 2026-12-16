@@ -399,7 +399,7 @@ function Credits({ s }: { s: UIState }): ReactNode {
   return (
     <div className="credits">
       <h1 className="wordmark">ECLIPSE</h1>
-      <p className="by">Aswin Vinod</p>
+      <p className="by">Ash</p>
       <p className="built">Built with OpenUI</p>
       <div className="credits-actions">
         <button className="world-btn" data-dwell onClick={() => game.goChamber(0)}>Play again</button>

@@ -1258,7 +1258,7 @@ export class Game {
       this.audio.setDrone(0);
       this.audio.setMood('credits');
       this.store.set({ solved, screen: 'credits' });
-      this.say('ECLIPSE, by Aswin Vinod. Built with OpenUI.');
+      this.say('ECLIPSE, by Ash. Built with OpenUI.');
       return;
     }
     this.autoT = this.auto ? 2.5 : 12;
