@@ -64,10 +64,9 @@ describe('reading a strike', () => {
 });
 
 describe('the drum', () => {
-  it('is an authored chamber, proven both ways on both boards', () => {
-    const r = validateProgram(SOURCE);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.errors.join(' ')).toMatch(/authored chamber/);
+  it('a model may write a drum law too, and it is proven both ways on both boards', () => {
+    expect(validateProgram(SOURCE).ok).toBe(true);
+    expect(validateProgram(SOURCE.replace('"drum_east"', '"gate_east"')).ok).toBe(false);
     for (const flip of [false, true]) {
       expect(solve(scene, { flip }).solved).toBe(true);
       expect(solve(scene, { flip, useLaw: false, maxSeconds: 30 }).solved).toBe(false);

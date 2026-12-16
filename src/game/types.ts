@@ -25,7 +25,7 @@ export const LAYOUT_IDS = [
 ] as const;
 export type LayoutId = (typeof LAYOUT_IDS)[number];
 
-export const CONSTELLATIONS = ['hand', 'bell', 'tide', 'clock', 'gate'] as const;
+export const CONSTELLATIONS = ['hand', 'bell', 'tide', 'clock', 'gate', 'road', 'drum'] as const;
 export type Constellation = (typeof CONSTELLATIONS)[number];
 
 export interface Pt { x: number; y: number }

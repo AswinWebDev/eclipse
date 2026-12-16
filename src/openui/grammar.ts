@@ -43,13 +43,13 @@ export const GRAMMAR: Record<EffectId, GrammarGroup[]> = {
     phrases: ['ONLY FOR STARS', 'ONLY FOR LIGHT', 'ONLY FOR STARLIGHT', 'FOR STARS ALONE'],
     suffixes: ['.'],
   }],
-  // Authored only, for now. The phrase is a numeral the player rewrites by holding up fingers.
+  // The phrase is a numeral the player rewrites by holding up fingers.
   follow_sign: [{
     prefixes: ['ONLY PATH ', 'ONLY TRAIL ', 'ONLY ROAD '],
     phrases: ['ONE', 'TWO', 'THREE', 'FIVE'],
     suffixes: [' IS SOLID.', ' HOLDS.', ' IS REAL.'],
   }],
-  // Authored only, for now. Covering the phrase lets a drum's sound throw the astronaut.
+  // Covering the phrase lets a drum's sound throw the astronaut.
   sound_lifts: [{
     prefixes: ['SOUND ', 'MUSIC ', 'THE DRUM '],
     phrases: ['NEVER', 'NO LONGER'],

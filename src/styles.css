@@ -230,7 +230,7 @@ button { font: inherit; color: inherit; }
 .picker-head h2 { margin: 0; font: 400 34px Cinzel, serif; letter-spacing: 0.2em; text-transform: uppercase; color: var(--gold); }
 .picker-head p { margin: 10px 0 0; font-size: 19px; color: var(--dim); }
 .picker-head .close { position: absolute; right: 0; top: 0; padding: 11px 22px; font-size: 18px; }
-.constellations { display: grid; grid-template-columns: repeat(5, 1fr); gap: 18px; margin-top: 28px; }
+.constellations { display: grid; grid-template-columns: repeat(7, 1fr); gap: 14px; margin-top: 28px; }
 .constellation {
   --dwell: 0;
   position: relative;

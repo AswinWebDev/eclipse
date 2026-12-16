@@ -44,7 +44,7 @@ npm run start
 
 ## Live generation ("Another sky")
 
-After a rescue the player can pick a constellation and a model writes a new law as an OpenUI Lang program. It streams into the picker, raw and rendered side by side, goes through the same gate as every chamber, and becomes the next world. This needs a model key on the server. Without one the game says so and plays labelled replays: five programs recorded from a real model, unedited (see `REPLAYS` in [fixtures.ts](src/openui/fixtures.ts)).
+After a rescue the player can pick one of seven constellations (Hand, Bell, Tide, Clock, Gate, Road, Drum) and a model writes a new law as an OpenUI Lang program. It streams into the picker, raw and rendered side by side, goes through the same gate as every chamber, and becomes the next world. **Road** and **Drum** ask the model for the two gestures beyond covering: a numbered-path law the player rewrites by holding up fingers, and a sound law played by striking drums; the model chooses the wording, the starting numeral and the board, and the gate proves the sky needs the gesture. This needs a model key on the server. Without one the game says so and plays labelled replays: seven programs recorded from a real model, unedited (see `REPLAYS` in [fixtures.ts](src/openui/fixtures.ts)).
 
 1. Copy `.env.example` to `.env.local`.
 2. Set `VENICE_API_KEY` (or `ANTHROPIC_API_KEY`, or any OpenAI-compatible service; see the table).
@@ -89,6 +89,8 @@ Measured on 16 December 2026 with the production prompt: each model wrote levels
 | `qwen-4-35b-a3b` | 4 of 5 | 6.7 s | $0.0004 | |
 
 GLM 5.3 Flash is the default because it was the fastest and among the cheapest with every answer valid: a dollar is about three thousand levels. A failed answer never reaches the world; the picker shows why it was rejected and offers to try again.
+
+On 17 December, when Road and Drum were offered to the model, `z-ai-glm-5-3-flash` wrote 9 of 10 valid Road skies (the one rejected used a camelCase id) and 10 of 10 valid Drum skies, about 2.4 to 2.9 s each, with different numerals, wordings and boards.
 
 ## How to play
 
@@ -136,7 +138,7 @@ official <Renderer> ──► Sky / Law / EclipseWord / Goal in the DOM ──�
 - [src/openui/schema.ts](src/openui/schema.ts) defines the four components once. The browser builds a rendering library from it with `@openuidev/react-lang`; the server builds a schema-only library with `@openuidev/lang-core` and generates the model's system prompt from it.
 - [src/openui/validate.ts](src/openui/validate.ts) is the gate. A program reaches the world only if it parses, has no unresolved or cyclic references, uses a known effect, reads as a sentence that matches that effect ([grammar.ts](src/openui/grammar.ts)), uses an allowed layout and goal, and is solved by a scripted reference player with the law and not solved without it.
 - [src/openui/library.tsx](src/openui/library.tsx) holds the React views. `EclipseWord` registers its own element as the hitbox and mirrors its covered state into the OpenUI renderer's state, keyed by its id.
-- [src/openui/fixtures.ts](src/openui/fixtures.ts) holds the ten chambers and the ending as OpenUI Lang. They go through the same gate as a model response. Chambers VIII to X have two laws in one `Sky`; only authored chambers may, and the gate also proves that each of the two laws is needed on its own ([layouts.ts](src/game/layouts.ts) `COMPOUNDS`). A model is still held to one law, and to the mechanics it has been offered: the crossroads' counting law (`follow_sign`) and the drum's law (`sound_lifts`) are authored only for now (`SOLOS` in layouts.ts).
+- [src/openui/fixtures.ts](src/openui/fixtures.ts) holds the ten chambers and the ending as OpenUI Lang. They go through the same gate as a model response. Chambers VIII to X have two laws in one `Sky`; only authored chambers may, and the gate also proves that each of the two laws is needed on its own ([layouts.ts](src/game/layouts.ts) `COMPOUNDS`). A model is still held to one law, and to the combinations it is offered (`COMBOS` in layouts.ts), which include the crossroads' counting law (`follow_sign`) and the drum's law (`sound_lifts`).
 - On a chamber's first visit the game feeds its program to the `<Renderer>` a few characters at a time with `isStreaming`, so the law is assembled by OpenUI's streaming parser in front of the player, as a live sky is in the picker.
 - The first chamber, in full:
 

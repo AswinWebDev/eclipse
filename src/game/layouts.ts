@@ -267,6 +267,9 @@ export const COMBOS: Combo[] = [
   { constellation: 'tide', effect: 'float_pilot', goal: 'ring_bell', layouts: ['bell_east', 'bell_west'] },
   { constellation: 'clock', effect: 'move_bridge', goal: 'cross_bridge', layouts: ['clock_east', 'clock_west'] },
   { constellation: 'gate', effect: 'admit_pilot', goal: 'pass_gate', layouts: ['gate_east', 'gate_west'] },
+  // The two gestures beyond covering: a numeral rewritten by holding up fingers, and drums struck with a flat hand.
+  { constellation: 'road', effect: 'follow_sign', goal: 'reach_island', layouts: ['cross_east', 'cross_west'] },
+  { constellation: 'drum', effect: 'sound_lifts', goal: 'answer_star', layouts: ['drum_east', 'drum_west'] },
 ];
 
 /**
@@ -286,19 +289,6 @@ export const COMPOUNDS: Compound[] = [
 export function findCompound(layoutId: LayoutId, effects: EffectId[], goal: GoalType): Compound | null {
   if (effects.length !== 2 || effects[0] === effects[1]) return null;
   return COMPOUNDS.find((c) => c.goal === goal && c.layouts.includes(layoutId) && effects.every((e) => c.effects.includes(e))) ?? null;
-}
-
-/**
- * Single-law skies that only authored chambers may use: mechanics the model is
- * not offered yet. Proven like every other combination.
- */
-export const SOLOS: { effect: EffectId; goal: GoalType; layouts: LayoutId[] }[] = [
-  { effect: 'follow_sign', goal: 'reach_island', layouts: ['cross_east', 'cross_west'] },
-  { effect: 'sound_lifts', goal: 'answer_star', layouts: ['drum_east', 'drum_west'] },
-];
-
-export function findSolo(layoutId: LayoutId, effect: EffectId, goal: GoalType): (typeof SOLOS)[number] | null {
-  return SOLOS.find((c) => c.effect === effect && c.goal === goal && c.layouts.includes(layoutId)) ?? null;
 }
 
 /** The authored combination for the ending. Never offered to the model. */

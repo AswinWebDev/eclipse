@@ -27,6 +27,8 @@ const CONSTELLATION_ART: Record<Constellation, { name: string; hint: string; pts
   tide: { name: 'Tide', hint: 'what rises', pts: [[6, 38], [18, 24], [30, 36], [42, 22], [54, 34], [30, 10]], lines: [[0, 1], [1, 2], [2, 3], [3, 4], [2, 5]] },
   clock: { name: 'Clock', hint: 'what turns', pts: [[30, 8], [50, 22], [50, 42], [30, 54], [10, 42], [10, 22], [30, 31], [42, 24]], lines: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [6, 7], [6, 3]] },
   gate: { name: 'Gate', hint: 'what opens', pts: [[14, 54], [14, 24], [30, 8], [46, 24], [46, 54], [30, 34]], lines: [[0, 1], [1, 2], [2, 3], [3, 4], [1, 5], [5, 3]] },
+  road: { name: 'Road', hint: 'what you count', pts: [[8, 50], [24, 40], [30, 22], [46, 12], [40, 44], [54, 30]], lines: [[0, 1], [1, 2], [2, 3], [1, 4], [4, 5]] },
+  drum: { name: 'Drum', hint: 'what sounds', pts: [[12, 24], [48, 24], [44, 48], [16, 48], [30, 24], [30, 8]], lines: [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5]] },
 };
 
 function ConstellationArt({ id }: { id: Constellation }): ReactNode {

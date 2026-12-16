@@ -103,10 +103,11 @@ export interface Replay { constellation: Constellation; source: string; note: st
  * Replays for "Another sky". These are shown with a visible "Replay" label and
  * are only used when the player asks for one or no live provider is configured.
  *
- * Provenance: each program below is real model output, recorded unedited on
- * 16 December 2026 from z-ai-glm-5-3-flash through Venice AI's API with the
- * production prompt (server/prompt.ts), and accepted by the same gate. They
- * replaced the programs authored during the build.
+ * Provenance: each program below is real model output, recorded unedited from
+ * z-ai-glm-5-3-flash through Venice AI's API with the production prompt
+ * (server/prompt.ts), and accepted by the same gate: the first five on
+ * 16 December 2026, Road and Drum on 17 December 2026 when those gestures were
+ * offered to the model. They replaced the programs authored during the build.
  */
 export const REPLAYS: Replay[] = [
   {
@@ -143,5 +144,19 @@ farSide = Goal("cross_bridge", "far_ledge")`,
 gate_law = Law("gate_law", "THE GATE OPENS ", light_only, ".", "admit_pilot")
 light_only = EclipseWord("light_only", "ONLY FOR LIGHT", "")
 beyond = Goal("pass_gate", "beyond_gate")`,
+  },
+  {
+    constellation: 'road', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-17',
+    source: `root = Sky("cross_east", [roadmark], island)
+roadmark = Law("roadmark", "ONLY ROAD ", fingers, " IS REAL.", "follow_sign")
+fingers = EclipseWord("fingers", "FIVE", "")
+island = Goal("reach_island", "far_island")`,
+  },
+  {
+    constellation: 'drum', note: 'recorded: z-ai-glm-5-3-flash via Venice, 2026-12-17',
+    source: `root = Sky("drum_west", [resonance], starAnswer)
+resonance = Law("resonance", "SOUND ", silence, " CARRIES YOU.", "sound_lifts")
+silence = EclipseWord("silence", "NO LONGER", "")
+starAnswer = Goal("answer_star", "star_crown")`,
   },
 ];

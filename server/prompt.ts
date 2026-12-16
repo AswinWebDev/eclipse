@@ -33,6 +33,7 @@ export const SYSTEM_PROMPT: string = coreLibrary.prompt({
     'Build the sentence only from the word lists the request gives for the chosen effect: Law.prefix, EclipseWord.text and Law.suffix must each be copied exactly, character for character, from the same group, including spaces and the final full stop.',
     'The sentence must be complete English both with the phrase and with the phrase removed.',
     'EclipseWord.replacement is always "".',
+    'Two effects are played with other gestures, and their sentences follow the same word lists. follow_sign: EclipseWord.text is a numeral (ONE, TWO, THREE or FIVE) that the player rewrites by holding up that many fingers, and only the path of stars with that number is solid; any numeral from the list is a fair start. sound_lifts: covering the phrase lets the sound of the drums the player strikes lift the astronaut.',
     `Law.id and EclipseWord.id are lowercase snake_case, 2 to ${LIMITS.id} characters, different from each other and never one of previousIds.`,
     'Let the seed decide: different seeds should give different layouts, wording and ids.',
   ],

@@ -61,12 +61,13 @@ describe('reading fingers', () => {
 describe('the crossroads', () => {
   const L = getLayout(scene.layoutId);
 
-  it('is an authored chamber: a model may not write a sign law yet, nor a numeral the hand cannot make', () => {
-    const r = validateProgram(SOURCE);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.errors.join(' ')).toMatch(/authored chamber/);
-    const four = validateProgram(SOURCE.replace('"ONE"', '"FOUR"'), { allowFinale: true });
+  it('a model may write a sign law too, but never a numeral the hand cannot make reliably', () => {
+    expect(validateProgram(SOURCE).ok).toBe(true);
+    const four = validateProgram(SOURCE.replace('"ONE"', '"FOUR"'));
     expect(four.ok).toBe(false);
+    if (!four.ok) expect(four.errors.join(' ')).toMatch(/not a sentence/);
+    // Whichever numeral it starts on, the sky is solved with signs and not without them.
+    for (const n of ['TWO', 'THREE', 'FIVE']) expect(validateProgram(SOURCE.replace('"ONE"', `"${n}"`)).ok, n).toBe(true);
   });
 
   it('every path end sits on top of its island, and only path one is broken by the starlight', () => {

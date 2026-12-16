@@ -593,7 +593,7 @@ export class Game {
     const stream = info.origin === 'Fixture' && st.screen === 'play' && !this.revealed.has(acc.sceneId);
     if (stream) this.revealed.add(acc.sceneId);
     this.revealN = stream ? 0 : null;
-    this.story.load(info.chamber >= 0 ? CHAMBERS[info.chamber].id : null, this.t);
+    this.story.load(info.chamber >= 0 ? CHAMBERS[info.chamber].id : null, this.t, acc.scene.laws[0]?.effect);
     this.dialogueEnd = -1;
     this.audio.setDrone(acc.scene.goal.type === 'escape' ? 0.55 : 1);
     // Each kind of place has its own key; a new law over the same place keeps it.
