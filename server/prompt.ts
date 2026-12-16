@@ -28,7 +28,7 @@ export const SYSTEM_PROMPT: string = coreLibrary.prompt({
     'Respond with exactly one OpenUI Lang program and nothing else: no prose, no explanation, no code fence.',
   ].join('\n'),
   additionalRules: [
-    'Write exactly four statements: root = Sky(...), one Law, one EclipseWord and one Goal. Sky.laws holds exactly one Law.',
+    'Write exactly four statements: root = Sky(...), one Law, one EclipseWord and one Goal. Sky.laws holds exactly one Law. When the request lists heard items, write a fifth statement, one Source, and pass it as the fourth argument of Sky.',
     'Use exactly one of the allowed combinations in the request: its layoutId, its effect, and its Goal(type, anchorId) together. Do not mix parts of different combinations.',
     'Build the sentence only from the word lists the request gives for the chosen effect: Law.prefix, EclipseWord.text and Law.suffix must each be copied exactly, character for character, from the same group, including spaces and the final full stop.',
     'The sentence must be complete English both with the phrase and with the phrase removed.',
@@ -56,6 +56,7 @@ export function buildUserMessage(req: SkyRequest, heard: HeardItem[] = []): stri
   if (heard.length) {
     return [
       'The star listened to Earth through Monid and heard these. Write another sky from one of them, with its Source.',
+      'Five statements, in this shape: root = Sky(layoutId, [law], goal, source), the Law, the EclipseWord, the Goal, and source = Source(title, where, via) copied exactly from one heard item.',
       JSON.stringify({ heard, seed: req.seed, previousIds: req.previousIds, allowedCombinations: allowed, words }, null, 1),
     ].join('\n');
   }

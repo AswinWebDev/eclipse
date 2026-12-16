@@ -9,3 +9,4 @@ recordings
 
 # Copied from node_modules by `npm run assets`
 public/mediapipe/
+heard_try.mp3

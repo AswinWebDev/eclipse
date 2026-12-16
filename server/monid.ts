@@ -174,70 +174,155 @@ export function monidFromEnv(env: Record<string, string | undefined> = process.e
 
 // ---- listening ------------------------------------------------------------
 
-/** One step of the listening, shown to the player as it happens. */
-export interface TrailStep { kind: 'discover' | 'inspect' | 'run' | 'read'; text: string; provider?: string; endpoint?: string; costUsd?: number; ms?: number }
+/** One step of the listening, shown to the player as it happens. `choose` is the model deciding where to listen. */
+export interface TrailStep { kind: 'choose' | 'discover' | 'inspect' | 'run' | 'read'; text: string; provider?: string; endpoint?: string; costUsd?: number; ms?: number }
 
-/** Something Earth said about the sky: a public post or video title, and where it came from. */
+/** Something Earth said about the sky: a public post, headline or video title, and where it came from. */
 export interface Heard { title: string; url: string; provider: string; endpoint: string; where: string }
 
-/** Where the star listens, and what it asks Monid for. Space and sky communities only. */
+/** Where the star listens on Reddit, and the most any one listening may cost. Space and sky communities only. */
 export const LISTEN = {
   query: 'posts from a subreddit',
-  subreddits: ['space', 'astronomy', 'spaceporn'],
-  /** Never more than this per sky, whatever an endpoint costs. */
+  subreddits: ['space', 'astronomy', 'spaceporn', 'nasa', 'astrophotography'],
+  /** Never more than this per run, whatever an endpoint costs. */
   maxCostUsd: 0.01,
 } as const;
 
-/** Words that keep a title off the screen. A title is shown to players, so this errs on the side of leaving one out. */
-const UNSAFE = /\b(nsfw|nude|naked|sex|porn|kill|killed|dead|death|died|war|bomb|attack|shoot|shooting|suicide|rape|racist|hate|politic|trump|biden|election|crash|disaster|tragedy|victim)\w*/i;
+/** The places the star can listen, each a kind of Monid endpoint this code knows how to ask and read. */
+export type SourceId = 'reddit' | 'news' | 'youtube';
+export interface ListenSource {
+  id: SourceId;
+  name: string;
+  /** What to ask Monid's discover for. */
+  query: string;
+  /** Endpoints whose answers this code has read on real runs (provider + endpoint), preferred over others. */
+  known: string[];
+  /** Results must mention the sky (a subreddit about the sky needs no such check). */
+  sky: boolean;
+  /** The request body, from the argument and the endpoint's inspected input properties. */
+  body(arg: string, props: Record<string, unknown>): Record<string, unknown>;
+  /** The run, as the trail says it. */
+  label(arg: string): string;
+}
 
-/** Titles fit to show: about the sky, short, without personal details or links. */
-export function fitTitles(output: unknown, provider: string, endpoint: string, where: string): Heard[] {
-  const o = output as { posts?: unknown[]; videos?: unknown[] } | null;
-  const items = (o?.posts ?? o?.videos ?? []) as { title?: unknown; url?: unknown }[];
+export const SOURCES: Record<SourceId, ListenSource> = {
+  reddit: {
+    id: 'reddit', name: 'Reddit', query: LISTEN.query, known: ['sft/free/reddit/subreddit-posts'], sky: false,
+    body: (sub, props) => ({ subreddit: sub, limit: 10, ...('sort' in props ? { sort: 'top' } : {}), ...('postedWithin' in props ? { postedWithin: 'this-week' } : {}) }),
+    label: (sub) => `r/${sub}, top of the week`,
+  },
+  news: {
+    // Read on 16 December 2026: rows of { title, source, published, ... }.
+    id: 'news', name: 'Google News', query: 'google news search', known: ['crawl4ai/google/news'], sky: true,
+    body: (topic, props) => ({ query: topic, ...('limit' in props ? { limit: 15 } : {}), ...('timeout' in props ? { timeout: 30 } : {}) }),
+    label: (topic) => `headlines about "${topic}"`,
+  },
+  youtube: {
+    // Read on 16 December 2026: videos of { title, ... }. Free, but often 10 to 25 s.
+    id: 'youtube', name: 'YouTube', query: 'youtube search videos', known: ['sft/free/youtube/search'], sky: true,
+    body: (topic, props) => ({ query: topic, ...('limit' in props ? { limit: 10 } : {}) }),
+    label: (topic) => `videos about "${topic}"`,
+  },
+};
+
+/** Words that keep a title off the screen. A title is shown to players, so this errs on the side of leaving one out. */
+const UNSAFE = /\b(nsfw|nude|naked|sex|porn|kill|killed|dead|death|died|war|bomb|attack|shoot|shooting|suicide|rape|racist|hate|politic|trump|biden|election|crash|disaster|tragedy|victim|weapon|missile|gun|drug)\w*/i;
+/**
+ * A headline or video found by a search must be about the sky. A search returns
+ * whatever shares its words ("aurora" brings back a city, a laptop and a clinic), so
+ * a title needs one term that can only mean the sky, or two that usually do.
+ */
+const SKY_SURE = /\b(meteors?|meteorites?|meteor showers?|comets?|aurora (borealis|australis)|auroras|northern lights|southern lights|eclipses?|nebulae?|nebulas|telescopes?|astronom\w*|astronauts?|cosmonauts?|nasa|esa|spacex|satellites?|asteroids?|milky way|constellations?|solar (system|flares?|storms?|eclipse|wind)|geomagnetic|night sky|full moon|supermoon|new moon|lunar|planets?|exoplanets?|jupiter|saturn|venus|neptune|uranus|pluto|black holes?|supernovae?|galaxies|light[- ]years?|space (station|telescope|debris|junk|probe|mission|launch)|spacecraft|spacewalk|rocket launch|hubble|webb|voyager|observatory|planetarium|stargaz\w*|shooting stars?|starry|starlight|starlit|starscapes?|equinox|solstice)\b/i;
+const SKY_MAYBE = /\b(sky|skies|stars?|moon|sun|night|space|cosmic|cosmos|universe|orbit|mars|rocket|aurora|galaxy|heavens)\b/gi;
+
+/** A title about the sky: one sure sign, or two different likely ones. */
+export function aboutSky(title: string): boolean {
+  if (SKY_SURE.test(title)) return true;
+  const maybe = new Set((title.match(SKY_MAYBE) ?? []).map((w) => w.toLowerCase().replace(/s$/, '')));
+  return maybe.size >= 2;
+}
+/** Emoji and their joiners: Pip reads titles aloud, and a sky's Source must match a title exactly. */
+const PICTO = /[\p{Extended_Pictographic}\u{FE0F}\u{200D}\u{20E3}]/gu;
+
+/** A topic the model asked for, made safe to send and to show: plain words, at most 40 characters. */
+export function cleanTopic(raw: unknown): string {
+  const t = String(raw ?? '').replace(/[^\p{L}\p{N} '-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+  return t.length >= 2 && !UNSAFE.test(t) ? t : 'night sky';
+}
+
+/**
+ * Titles fit to show: about the sky, short, without personal details or links.
+ * Reads posts (Reddit), videos (YouTube) and rows (news). `where` names the place,
+ * or, for a headline's publisher, is worked out from each item.
+ */
+export function fitTitles(output: unknown, provider: string, endpoint: string, where: string | ((item: Record<string, unknown>) => string), opts: { sky?: boolean } = {}): Heard[] {
+  const o = output as Record<string, unknown> | null;
+  const list = ['posts', 'videos', 'rows', 'results', 'items'].map((k) => o?.[k]).find(Array.isArray) as Record<string, unknown>[] | undefined;
   const out: Heard[] = [];
-  for (const it of items) {
-    const title = typeof it.title === 'string' ? it.title.replace(/\s+/g, ' ').trim() : '';
+  for (const it of list ?? []) {
+    const title = typeof it?.title === 'string' ? it.title.replace(PICTO, '').replace(/\s+/g, ' ').trim() : '';
     if (title.length < 8 || title.length > 110) continue;
     if (UNSAFE.test(title) || /https?:\/\/|www\.|@\w|u\/\w/i.test(title)) continue;
-    out.push({ title, url: typeof it.url === 'string' ? it.url : '', provider, endpoint, where });
+    if (opts.sky && !aboutSky(title)) continue;
+    if (out.some((h) => h.title === title)) continue;
+    out.push({ title, url: typeof it.url === 'string' ? it.url : '', provider, endpoint, where: typeof where === 'string' ? where : where(it) });
   }
   return out;
 }
 
+/** "BBC, Google News": a headline's publisher, kept short and plain. */
+export function newsWhere(it: Record<string, unknown>): string {
+  let pub = typeof it.source === 'string' ? it.source.replace(PICTO, '').replace(/[^\p{L}\p{N} .&'-]/gu, '').replace(/\s+/g, ' ').trim() : '';
+  // A long name is cut at a word, never in the middle of one.
+  if (pub.length > 32) pub = pub.slice(0, 33).replace(/\s+\S*$/, '').replace(/[\s.&'-]+$/, '');
+  return pub ? `${pub}, Google News` : 'Google News';
+}
+
 /**
- * Listen to Earth through Monid: discover where people are talking about the sky,
- * inspect how to ask, run it, and keep what is fit to show. `onStep` reports each
- * step as it happens. Uses only endpoints that cost no more than `LISTEN.maxCostUsd`.
+ * Listens once, in one place, through Monid: discover where to ask, inspect how,
+ * run it, and keep what is fit to show. `arg` is the subreddit for Reddit and the
+ * topic for a search. Uses only endpoints that cost no more than `LISTEN.maxCostUsd`.
  */
-export async function listenToEarth(client: MonidClient, opts: { seed?: number; signal?: AbortSignal; onStep?: (s: TrailStep) => void } = {}): Promise<{ heard: Heard[]; trail: TrailStep[] }> {
+export async function listenAt(client: MonidClient, source: SourceId, arg: string, opts: { signal?: AbortSignal; onStep?: (s: TrailStep) => void } = {}): Promise<{ heard: Heard[]; trail: TrailStep[]; costUsd: number }> {
+  const src = SOURCES[source];
   const trail: TrailStep[] = [];
   const step = (s: TrailStep): void => { trail.push(s); opts.onStep?.(s); };
-  const seed = Math.abs(Math.floor(opts.seed ?? Date.now()));
-  const sub = LISTEN.subreddits[seed % LISTEN.subreddits.length];
 
   let t = Date.now();
-  const cards = await client.discover(LISTEN.query, opts.signal);
-  // The cheapest that fits, healthy first among equals.
+  const cards = await client.discover(src.query, opts.signal);
+  // Known endpoints first, then the cheapest; healthy first among equals.
+  const known = (c: EndpointCard): number => Number(src.known.includes(c.provider + c.endpoint));
   const ok = cards.filter((c) => c.price <= LISTEN.maxCostUsd && c.health !== 'degraded');
-  const pick = ok.sort((a, b) => a.price - b.price || Number(b.health === 'healthy') - Number(a.health === 'healthy'))[0];
-  step({ kind: 'discover', text: `found ${cards.length} endpoints for "${LISTEN.query}"`, ms: Date.now() - t });
-  if (!pick) throw new MonidError('Monid found nothing affordable to listen with', 404, 'NO_ENDPOINT');
+  const pick = ok.sort((a, b) => known(b) - known(a) || a.price - b.price || Number(b.health === 'healthy') - Number(a.health === 'healthy'))[0];
+  step({ kind: 'discover', text: `found ${cards.length} endpoints for "${src.query}"`, ms: Date.now() - t });
+  if (!pick) throw new MonidError(`Monid found nothing affordable to listen with on ${src.name}`, 404, 'NO_ENDPOINT');
 
   t = Date.now();
   const spec = await client.inspect(pick.provider, pick.endpoint, opts.signal);
   step({ kind: 'inspect', text: `${pick.providerName} ${pick.endpoint}: ${spec.price === 0 ? 'free' : `$${spec.price}`}`, provider: pick.provider, endpoint: pick.endpoint, ms: Date.now() - t });
+  if (spec.price > LISTEN.maxCostUsd) throw new MonidError(`${pick.provider}${pick.endpoint} costs more than the star may spend`, 402, 'TOO_DEAR');
 
   const props = ((spec.input as { body?: { properties?: Record<string, unknown> } } | null)?.body?.properties) ?? {};
-  const body: Record<string, unknown> = { subreddit: sub, limit: 10 };
-  if ('sort' in props) body.sort = 'top';
-  if ('postedWithin' in props) body.postedWithin = 'this-week';
   // An hour-long idempotency window: asking again within it never pays twice.
   const hour = new Date().toISOString().slice(0, 13);
-  const run = await client.run(pick.provider, pick.endpoint, body, { signal: opts.signal, idempotencyKey: `eclipse:${pick.provider}${pick.endpoint}:${sub}:${hour}` });
-  step({ kind: 'run', text: `r/${sub}, top of the week`, provider: run.provider, endpoint: run.endpoint, costUsd: run.costUsd, ms: run.ms });
+  const run = await client.run(pick.provider, pick.endpoint, src.body(arg, props), { signal: opts.signal, idempotencyKey: `eclipse:${pick.provider}${pick.endpoint}:${arg}:${hour}` });
+  step({ kind: 'run', text: src.label(arg), provider: run.provider, endpoint: run.endpoint, costUsd: run.costUsd, ms: run.ms });
 
-  const heard = fitTitles(run.output, run.provider, run.endpoint, `r/${sub}`);
-  step({ kind: 'read', text: heard.length ? `${heard.length} titles about the sky` : 'nothing fit to show' });
+  const heard = fitTitles(run.output, run.provider, run.endpoint, source === 'reddit' ? `r/${arg}` : source === 'news' ? newsWhere : 'YouTube', { sky: src.sky });
+  // Named by kind, so two places listened to at once read apart in the trail.
+  const kind = source === 'reddit' ? 'posts' : source === 'news' ? 'headlines' : 'videos';
+  step({ kind: 'read', text: heard.length ? `${heard.length} ${kind} about the sky` : `no ${kind} fit to show` });
+  return { heard, trail, costUsd: run.costUsd };
+}
+
+/**
+ * The star listens on Reddit, in a sky community picked by the seed. Used when
+ * no model can choose where to listen (a provider without tool calls), and by `npm run listen`.
+ */
+export async function listenToEarth(client: MonidClient, opts: { seed?: number; signal?: AbortSignal; onStep?: (s: TrailStep) => void } = {}): Promise<{ heard: Heard[]; trail: TrailStep[] }> {
+  const seed = Math.abs(Math.floor(opts.seed ?? Date.now()));
+  // The first three are the communities the star has always listened to.
+  const sub = LISTEN.subreddits[seed % 3];
+  const { heard, trail } = await listenAt(client, 'reddit', sub, opts);
   return { heard, trail };
 }

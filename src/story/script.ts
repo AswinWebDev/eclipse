@@ -91,6 +91,8 @@ export const LINES: Line[] = [
   L('any_back', 'There you are!'),
   L('any_wait', 'Psst. I could use a hand. Literally.'),
   L('any_sky', 'A new sky! Someone just wrote this one.'),
+  // A sky written from something the star heard on Earth. Her next line, with the real words in it, is spoken live (src/story/heard.ts).
+  L('any_heard', '[gasps] Someone on Earth is talking about the sky!'),
 ];
 
 export const LINE = Object.fromEntries(LINES.map((l) => [l.id, l])) as Record<string, Line>;

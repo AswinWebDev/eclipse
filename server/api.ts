@@ -1,21 +1,25 @@
-// /api/status and /api/generate. Used by the Vite dev server and by the
-// production server alike. The only data that reaches this file from the
-// browser is a constellation name, a seed and a list of ids.
+// /api/status, /api/generate and /api/voice. Used by the Vite dev server and by
+// the production server alike. The only data that reaches this file from the
+// browser is a constellation name, a seed and a list of ids, and for Pip's live
+// line the id of a listening run and the title it heard.
 import './env.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { CHAMBERS } from '../src/openui/fixtures.ts';
 import { SYSTEM_PROMPT, buildUserMessage, parseSkyRequest } from './prompt.ts';
 import { pickProvider, providerStatus } from './providers.ts';
-import { listenToEarth, monidFromEnv, type TrailStep } from './monid.ts';
+import { monidFromEnv, type TrailStep } from './monid.ts';
+import { AGENT, agentListen } from './listener.ts';
+import { VoiceError, clipById, rememberHeard, speakHeard } from './voice.ts';
 import type { HeardItem } from '../src/openui/validate.ts';
 
 /** A heard item and the sky written from it, for the offline check of the listening path (labelled Test in the game). */
 const HEARD_TEST: { trail: TrailStep[]; heard: HeardItem[]; text: string } = {
   trail: [
+    { kind: 'choose', text: 'the star chose r/space', ms: 1400 },
     { kind: 'discover', text: 'found 5 endpoints for "posts from a subreddit"', ms: 900 },
     { kind: 'inspect', text: 'Simple Free Tools /free/reddit/subreddit-posts: free', provider: 'sft', endpoint: '/free/reddit/subreddit-posts', ms: 500 },
     { kind: 'run', text: 'r/space, top of the week', provider: 'sft', endpoint: '/free/reddit/subreddit-posts', costUsd: 0, ms: 6900 },
-    { kind: 'read', text: '2 titles about the sky' },
+    { kind: 'read', text: '2 posts about the sky' },
   ],
   heard: [
     { title: 'Voyager 1 Talking Again', where: 'r/space', via: 'sft/free/reddit/subreddit-posts' },
@@ -78,6 +82,9 @@ const faultsAllowed = (): boolean => process.env.NODE_ENV !== 'production' || pr
 export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (url.pathname === '/api/status' && req.method === 'GET') return json(res, 200, { ...providerStatus(), monid: monidFromEnv() !== null });
+  if (url.pathname === '/api/voice' && req.method === 'POST') return voice(req, res);
+  const clip = /^\/api\/voice\/([0-9a-f-]{36})\.mp3$/.exec(url.pathname);
+  if (clip && (req.method === 'GET' || req.method === 'HEAD')) return serveClip(clip[1], req, res);
   if (url.pathname !== '/api/generate' || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
 
   let body: unknown;
@@ -122,10 +129,12 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
       // Listening: Monid first, each step shown as it happens; then the model writes from what was heard.
       let heard: HeardItem[] = [];
       if (monid) {
-        const r = await listenToEarth(monid, { seed: sky.seed, signal: abort.signal, onStep: (s) => send('trail', s) });
-        heard = r.heard.slice(0, 6).map((h) => ({ title: h.title, where: h.where, via: h.provider + h.endpoint }));
-        send('heard', { items: heard });
+        // The model chooses where to listen (Reddit, Google News, YouTube); Monid listens.
+        const r = await agentListen(provider, monid, { seed: sky.seed, signal: abort.signal, onStep: (s) => send('trail', s) });
+        heard = r.heard.slice(0, AGENT.maxHeard).map((h) => ({ title: h.title, where: h.where, via: h.provider + h.endpoint }));
         if (!heard.length) throw new Error('The star heard nothing it could use this time. Try again.');
+        // Remembered for a while, so Pip can say the chosen one aloud once the sky is accepted.
+        send('heard', { items: heard, listen: rememberHeard(heard) });
       }
       await provider!.stream({
         system: SYSTEM_PROMPT, user: buildUserMessage(sky, heard), signal: abort.signal,
@@ -146,8 +155,33 @@ async function streamHeardTest(res: ServerResponse): Promise<void> {
   const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   send('meta', { provider: 'fault injection', model: 'heard' });
   for (const step of HEARD_TEST.trail) { await pause(250); send('trail', step); }
-  send('heard', { items: HEARD_TEST.heard });
+  send('heard', { items: HEARD_TEST.heard, listen: rememberHeard(HEARD_TEST.heard, { test: true }) });
   for (let i = 0; i < HEARD_TEST.text.length; i += 8) { send('delta', { text: HEARD_TEST.text.slice(i, i + 8) }); await pause(15); }
   send('done', {});
   res.end();
+}
+
+/**
+ * POST /api/voice { listen, title, seed }: Pip says the heard title aloud, live,
+ * through Monid. Only a title heard in that listening run, once per run.
+ */
+async function voice(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let body: { listen?: unknown; title?: unknown; seed?: unknown };
+  try { body = (await readBody(req)) as typeof body; } catch (err) { return json(res, 400, { error: String((err as Error).message) }); }
+  if (typeof body.listen !== 'string' || typeof body.title !== 'string' || body.title.length > 200) return json(res, 400, { error: 'Send a listening run and a heard title.' });
+  const seed = typeof body.seed === 'number' && Number.isFinite(body.seed) ? body.seed : 0;
+  try {
+    const c = await speakHeard(monidFromEnv(), { listen: body.listen, title: body.title, seed });
+    return json(res, 200, { url: `/api/voice/${c.id}.mp3`, tts: c.tts, text: c.text, label: c.label, costUsd: c.costUsd, ms: c.ms, chars: c.chars });
+  } catch (err) {
+    const status = err instanceof VoiceError ? err.status : 502;
+    return json(res, status, { error: String((err as Error)?.message ?? 'The line could not be spoken.') });
+  }
+}
+
+function serveClip(id: string, req: IncomingMessage, res: ServerResponse): void {
+  const c = clipById(id);
+  if (!c) return json(res, 404, { error: 'Not found.' });
+  res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': c.audio.length, 'cache-control': 'private, max-age=3600' });
+  res.end(req.method === 'HEAD' ? undefined : c.audio);
 }

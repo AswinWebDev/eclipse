@@ -21,7 +21,12 @@ describe('the model may write sign and drum skies', () => {
       expect(r, `${c} has no replay`).toBeTruthy();
       expect(r!.note).toMatch(/^recorded: /);
       expect(validateProgram(r!.source, { heard: r!.heard }).ok, c).toBe(true);
-      if (c === 'earth') expect(r!.trail?.map((t) => t.kind)).toEqual(['discover', 'inspect', 'run', 'read']);
+      // The star chose where to listen, then each place went through Monid: discover, inspect, run, read.
+      if (c === 'earth') {
+        const kinds = r!.trail!.map((t) => t.kind);
+        expect(kinds[0]).toBe('choose');
+        for (const k of ['discover', 'inspect', 'run', 'read'] as const) expect(kinds.filter((x) => x === k).length, k).toBe(2);
+      }
     }
   });
 

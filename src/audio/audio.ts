@@ -136,6 +136,28 @@ export class AudioEngine {
     }
   }
 
+  /**
+   * A line of Pip's made during play (what Earth said, spoken live through Monid):
+   * decoded and levelled like her recorded lines, then spoken with `speak(id)`.
+   * False when it cannot be played (no sound yet, or not audio).
+   */
+  async addVoice(id: string, data: ArrayBuffer): Promise<boolean> {
+    const ctx = this.ctx;
+    if (!ctx) return false;
+    try {
+      const buffer = await ctx.decodeAudioData(data);
+      const { offset, gain } = levelClip(buffer.getChannelData(0), buffer.sampleRate, -19);
+      this.voices.set(id, { buffer, offset, gain });
+      return true;
+    } catch { return false; }
+  }
+
+  /** Forgets a line made during play, so a new sky never plays the last one's clip. */
+  dropVoice(id: string): void { this.voices.delete(id); }
+
+  /** Sound is on and running, so a spoken line would be heard. */
+  audible(): boolean { return this.enabled && !!this.ctx; }
+
   /** How long Pip's recorded line lasts, or null when there is no recording (or sound is off). */
   voiceLength(id: string): number | null {
     const v = this.voices.get(id);

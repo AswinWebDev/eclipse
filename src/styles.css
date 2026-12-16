@@ -329,6 +329,12 @@ button { font: inherit; color: inherit; }
 .world.ui[data-pip-below='true'] .speech::after { bottom: auto; top: -9px; box-shadow: -1.5px -1.5px 0 rgba(255, 111, 145, 0.55); background: #fffcf4; }
 @keyframes speech-in-below { from { opacity: 0; transform: translate(-50%, -12%) scale(0.85); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 .speech-name { display: block; margin-bottom: 3px; font: 700 12px/1 Inter, sans-serif; letter-spacing: 0.16em; text-transform: uppercase; color: #e0466f; }
+/* Her line about what Earth said is longer, and says where its voice came from. */
+.speech[data-live='true'] { max-width: 540px; }
+.speech-via { margin-left: 10px; font: 600 11px/1 Inter, sans-serif; letter-spacing: 0.08em; text-transform: none; color: #5b4f8a; }
+.speech-via.origin-live { color: #1f8a5b; }
+.speech-via.origin-replay { color: #3d5fb0; }
+.speech-via.origin-test { color: #b5651d; }
 /* The words appear at about the speed she says them. */
 .speech-text { display: block; }
 /* Each word appears as Pip says it: --at is when, from the moment the bubble opens. */
@@ -491,6 +497,9 @@ button { font: inherit; color: inherit; }
 .trail .t-kind { color: #9fd9ff; text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; padding-top: 1px; }
 .trail .t-meta { color: #8f97c9; }
 .trail li[data-kind='wait'] .t-text { animation: pulse-text 1.2s ease-in-out infinite; }
+/* The star deciding where to listen: its choices stand out from Monid's own steps. */
+.trail li[data-kind='choose'] { color: #ffe2a0; }
+.trail li[data-kind='choose'] .t-kind { color: var(--gold, #f6c768); }
 @keyframes pulse-text { 50% { opacity: 0.35; } }
 .heard-list { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px dashed rgba(160, 210, 255, 0.2); color: #e9e6ff; }
 .heard-list li { opacity: 0.75; }

@@ -98,8 +98,11 @@ export interface UIState {
   reveal: number | null;
   /** Where the game is showing that a hand should go, or null. */
   coach: CoachCue | null;
-  /** The line Pip is saying, shown in a bubble above her. `n` changes with every line. */
-  dialogue: { n: number; id: string; text: string; seconds: number; words: { text: string; at: number }[] } | null;
+  /**
+   * The line Pip is saying, shown in a bubble above her. `n` changes with every line.
+   * `via`: her line about what Earth said, voiced through Monid (ElevenLabs): live, a recording of a live run, or the offline test clip.
+   */
+  dialogue: { n: number; id: string; text: string; seconds: number; words: { text: string; at: number }[]; via?: 'Live' | 'Replay' | 'Test' } | null;
   /** The latest lines for the screen-reader log, oldest first. */
   announce: { n: number; text: string }[];
   /** The stars this rescue earned, shown with the "Onward" choice. Campaign chambers only. */

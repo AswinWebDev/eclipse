@@ -143,6 +143,25 @@ describe('/api/generate', () => {
     }
   });
 
+  it("the offline listening check names its run, and Pip's line about it comes back as a clip from this origin", async () => {
+    const res = await fetch(`${appUrl}/api/generate`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ constellation: 'earth', seed: 3, previousIds: [], listen: true, inject: 'heard' }) });
+    const raw = await res.text();
+    const heard = JSON.parse(/event: heard\ndata: (.*)/.exec(raw)![1]) as { items: { title: string }[]; listen: string };
+    expect(heard.listen).toMatch(/^[0-9a-f-]{36}$/);
+    const ask = (title: string): Promise<Response> => fetch(`${appUrl}/api/voice`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ listen: heard.listen, title, seed: 3 }) });
+    expect((await ask('Anything at all')).status).toBe(400);
+    const r = await ask(heard.items[0].title);
+    expect(r.status).toBe(200);
+    const line = await r.json() as { url: string; label: string; text: string; costUsd: number };
+    expect(line).toMatchObject({ label: 'Test', costUsd: 0 });
+    expect(line.url).toMatch(/^\/api\/voice\/[0-9a-f-]{36}\.mp3$/);
+    expect(line.text).toContain(heard.items[0].title);
+    const mp3 = await fetch(appUrl + line.url);
+    expect(mp3.headers.get('content-type')).toBe('audio/mpeg');
+    expect((await mp3.arrayBuffer()).byteLength).toBeGreaterThan(10_000);
+    expect((await fetch(`${appUrl}/api/voice/00000000-0000-0000-0000-000000000000.mp3`)).status).toBe(404);
+  });
+
   it('says so when no provider is configured', async () => {
     process.env.ECLIPSE_PROVIDER = 'none';
     const out = await generate({ constellation: 'bell', seed: 1, previousIds: [] });

@@ -112,6 +112,12 @@ export interface Replay {
   constellation: Constellation; source: string; note: string;
   /** Earth only: what the star heard through Monid on that run, and the steps it took, replayed as they happened. */
   heard?: HeardItem[]; trail?: TrailStep[];
+  /**
+   * Earth only: Pip's live line about what was heard, as Monid spoke it on a real run
+   * (ElevenLabs text to speech, her voice), saved so the replay sounds as a live sky
+   * does. The words are `heardLine(title, seed)`; `npm run speak` makes the file again.
+   */
+  voice?: { title: string; seed: number; file: string; note: string };
 }
 
 /**
@@ -175,71 +181,37 @@ silence = EclipseWord("silence", "NO LONGER", "")
 starAnswer = Goal("answer_star", "star_crown")`,
   },
   {
-    // Listening to Earth: Monid found where people talk about the sky, ran the free
-    // endpoint on r/space, and the model chose what it heard and the physics to answer it.
-    constellation: 'earth', note: 'recorded: Monid (sft /free/reddit/subreddit-posts) and z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    // Listening to Earth: the star (the model, with Monid-backed tools) chose where to
+    // listen, Google News and r/astronomy, both ran through Monid at once, and the
+    // model chose what it heard and the physics to answer it. Pip's line about it was
+    // spoken live through Monid (ElevenLabs) on the same run. Recorded unedited.
+    constellation: 'earth', note: 'recorded: z-ai-glm-5-3-flash via Venice chose Google News "aurora borealis" and r/astronomy; Monid (crawl4ai /google/news, sft /free/reddit/subreddit-posts, elevenlabs /text-to-speech), 2026-12-16',
     heard: [
-      {
-        "title": "Voyager 1 Talking Again",
-        "where": "r/space",
-        "via": "sft/free/reddit/subreddit-posts"
-      },
-      {
-        "title": "Europe votes to develop independent astronaut programme",
-        "where": "r/space",
-        "via": "sft/free/reddit/subreddit-posts"
-      },
-      {
-        "title": "An enthusiastic lesson in astronomy from Jack Horkheimer - the Star Hustler",
-        "where": "r/space",
-        "via": "sft/free/reddit/subreddit-posts"
-      },
-      {
-        "title": "Cassini OS: replay the Cassini mission and view every picture it took",
-        "where": "r/space",
-        "via": "sft/free/reddit/subreddit-posts"
-      },
-      {
-        "title": "NASA’s Europa Clipper Snaps Earth Images on Way to Jupiter’s Icy Moon - NASA",
-        "where": "r/space",
-        "via": "sft/free/reddit/subreddit-posts"
-      },
-      {
-        "title": "Launchpad Wrapped - Every night launch this year from an Orlando rooftop",
-        "where": "r/space",
-        "via": "sft/free/reddit/subreddit-posts"
-      }
+      { title: 'Northern Lights Forecast: The Aurora Borealis May Appear In 10 States Thursday Night', where: 'Forbes, Google News', via: 'crawl4ai/google/news' },
+      { title: 'Heart Nebula', where: 'r/astronomy', via: 'sft/free/reddit/subreddit-posts' },
+      { title: 'The Northern Lights Photographer Of The Year 2026 Winners Are Here (25 Pics)', where: 'Bored Panda, Google News', via: 'crawl4ai/google/news' },
+      { title: 'Something hitting earths atmosphere at 22:55 over Galicia, Spain', where: 'r/astronomy', via: 'sft/free/reddit/subreddit-posts' },
+      { title: 'Northern Lights may be visible in several states over coming days', where: 'NewsNation, Google News', via: 'crawl4ai/google/news' },
+      { title: 'Soul Nebula', where: 'r/astronomy', via: 'sft/free/reddit/subreddit-posts' },
+      { title: 'The 2026 Northern Lights Photographer of the Year Winners Capture a World Aglow', where: 'www.thisiscolossal.com, Google News', via: 'crawl4ai/google/news' },
+      { title: 'Astronomers are aghast at SpaceX’s one-million-satellite ‘Starmind’ plan', where: 'r/astronomy', via: 'sft/free/reddit/subreddit-posts' },
     ],
     trail: [
-      {
-        "kind": "discover",
-        "text": "found 5 endpoints for \"posts from a subreddit\"",
-        "ms": 1186
-      },
-      {
-        "kind": "inspect",
-        "text": "Simple Free Tools /free/reddit/subreddit-posts: free",
-        "provider": "sft",
-        "endpoint": "/free/reddit/subreddit-posts",
-        "ms": 629
-      },
-      {
-        "kind": "run",
-        "text": "r/space, top of the week",
-        "provider": "sft",
-        "endpoint": "/free/reddit/subreddit-posts",
-        "costUsd": 0,
-        "ms": 8263
-      },
-      {
-        "kind": "read",
-        "text": "7 titles about the sky"
-      }
+      { kind: 'choose', text: 'the star chose Google News "aurora borealis" and r/astronomy', ms: 5401 },
+      { kind: 'discover', text: 'found 5 endpoints for "google news search"', ms: 3585 },
+      { kind: 'discover', text: 'found 5 endpoints for "posts from a subreddit"', ms: 4115 },
+      { kind: 'inspect', text: 'Crawl4AI /google/news: $0.00012', provider: 'crawl4ai', endpoint: '/google/news', ms: 801 },
+      { kind: 'inspect', text: 'Simple Free Tools /free/reddit/subreddit-posts: free', provider: 'sft', endpoint: '/free/reddit/subreddit-posts', ms: 420 },
+      { kind: 'run', text: 'r/astronomy, top of the week', provider: 'sft', endpoint: '/free/reddit/subreddit-posts', costUsd: 0, ms: 485 },
+      { kind: 'read', text: '10 posts about the sky' },
+      { kind: 'run', text: 'headlines about "aurora borealis"', provider: 'crawl4ai', endpoint: '/google/news', costUsd: 0.00012, ms: 17222 },
+      { kind: 'read', text: '14 headlines about the sky' },
     ],
-    source: `root = Sky("bell_west", [floatLaw], chime, source)
-floatLaw = Law("float_pilot_law", "EVERYTHING ", exceptYou, " FLOATS.", "float_pilot")
-exceptYou = EclipseWord("except_you", "EXCEPT YOU", "")
-chime = Goal("ring_bell", "high_bell")
-source = Source("Voyager 1 Talking Again", "r/space", "sft/free/reddit/subreddit-posts")`,
+    source: `root = Sky("arch_right", [fallLaw], ledge, galiciaFall)
+fallLaw = Law("falling_law", "YOUR PALM IS ", noLonger, " A FLOOR.", "solid_palm")
+noLonger = EclipseWord("no_longer_now", "NO LONGER", "")
+ledge = Goal("reach_arch", "east_ledge")
+galiciaFall = Source("Something hitting earths atmosphere at 22:55 over Galicia, Spain", "r/astronomy", "sft/free/reddit/subreddit-posts")`,
+    voice: { title: 'Something hitting earths atmosphere at 22:55 over Galicia, Spain', seed: 284208583, file: '/audio/voice/heard_replay.mp3', note: 'recorded: Monid (elevenlabs /text-to-speech, eleven_v3, Jessica) on the same run, $0.0106, 2026-12-16' },
   },
 ];

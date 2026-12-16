@@ -317,8 +317,8 @@ function Speech({ s }: { s: UIState }): ReactNode {
   const d = s.dialogue;
   if (!d || s.screen === 'title' || s.picker) return null;
   return (
-    <div className="speech" key={d.n} aria-hidden="true">
-      <span className="speech-name">Pip</span>
+    <div className="speech" key={d.n} aria-hidden="true" data-live={d.via ? 'true' : undefined}>
+      <span className="speech-name">Pip{d.via ? <span className={`speech-via origin-${d.via.toLowerCase()}`}>{d.via === 'Live' ? 'live voice' : d.via === 'Replay' ? 'Replay · recorded live voice' : 'Test voice'} · Monid · ElevenLabs</span> : null}</span>
       {/* Every word takes its place at once, so the bubble never grows or reflows; each one lights as she says it. */}
       <span className="speech-text">
         {d.words.map((w, i) => (

@@ -38,8 +38,11 @@ export class StoryDirector {
   private lastLostLine = -100;
   private askedWhere = false;
 
-  /** A new world. `chamber` is a campaign id, or null for a generated sky; `effect` is its first law's. */
-  load(chamber: string | null, t: number, effect?: string): void {
+  /**
+   * A new world. `chamber` is a campaign id, or null for a generated sky; `effect` is its first law's.
+   * `heard`: a generated sky written from something the star heard on Earth.
+   */
+  load(chamber: string | null, t: number, effect?: string, opts: { heard?: boolean } = {}): void {
     this.chamber = chamber;
     this.voice = chamber ?? (effect === 'follow_sign' ? 'crossroads' : effect === 'sound_lifts' ? 'drum' : null);
     this.said.clear();
@@ -53,7 +56,7 @@ export class StoryDirector {
     // After the law has been written into the sky.
     const at = t + 2.2;
     if (chamber === null) {
-      this.push('any_sky', at, STORY, 20);
+      this.push(opts.heard ? 'any_heard' : 'any_sky', at, STORY, 20);
       // A gesture she has to ask for: she asks again, in a sky nobody has seen.
       if (this.voice === 'crossroads') this.push('crossroads_mute', at + 0.1, STORY, 30);
       if (this.voice === 'drum') this.push('drum_start', at + 0.1, STORY, 30);
@@ -62,6 +65,18 @@ export class StoryDirector {
     else if (chamber === 'crossroads') { this.push('crossroads_start', at, STORY, 20); this.push('crossroads_mute', at + 0.1, STORY, 30); }
     else if (chamber === 'lantern') { this.push('lantern_start', at, STORY, 20); this.push('lantern_ask', at + 0.1, STORY, 30); }
     else this.push(`${chamber}_start`, at, STORY, 20);
+  }
+
+  /**
+   * A line made during play, not in the script: what Earth said, spoken live. It is
+   * story, so it waits its turn behind what she is saying and is never dropped as chatter.
+   */
+  add(id: string, t: number, life = 20): void {
+    if (this.said.has(id)) return;
+    this.said.add(id);
+    // After any story line already waiting, such as the one that introduces it.
+    const at = Math.max(t, ...this.queue.filter((p) => p.prio === STORY).map((p) => p.at + 0.01));
+    this.queue.push({ id, at, prio: STORY, until: at + life });
   }
 
   /** The line now being spoken holds the stage until `t`. */

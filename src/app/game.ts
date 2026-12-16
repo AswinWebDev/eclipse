@@ -19,11 +19,12 @@ import { validateProgram, type AcceptedProgram, type ProgramResult } from '../op
 import { eventLine, sceneLine } from './announce.ts';
 import { coachCue, looksOneHanded, sameCue, type CoachCue } from './coach.ts';
 import { StoryDirector } from '../story/director.ts';
-import { LINE, subtitle } from '../story/script.ts';
+import { LINE, subtitle, type Line } from '../story/script.ts';
+import { HEARD_LINE_ID, heardLine } from '../story/heard.ts';
 import { wordTimes } from '../story/pace.ts';
 import { SceneRenderer, type HandView, type View } from '../render/scene.ts';
 import { INTRO, pipAt } from '../render/intro.ts';
-import { fetchStatus, streamSky } from './generate.ts';
+import { fetchClip, fetchStatus, requestVoice, streamSky, type SpokenLine } from './generate.ts';
 import { IDLE_GEN, Store, type Origin, type ProgramInfo, type UIState } from './store.ts';
 
 /** What the OpenUI components need from the game. */
@@ -134,6 +135,10 @@ export class Game {
   /** Chambers whose program has already been streamed this session; they appear at once after that. */
   private revealed = new Set<string>();
   readonly story = new StoryDirector();
+  /** Lines made during play (what Earth said, spoken live), by id, beside the script's. */
+  private liveLines = new Map<string, Line>();
+  /** Where the voice of the live line came from, for its label in the bubble; null when it is shown without a voice. */
+  private heardVia: SpokenLine['label'] | null = null;
   private dialogueN = 0;
   private dialogueEnd = -1;
   private coachSince = -1;
@@ -535,14 +540,16 @@ export class Game {
     // Earth: the star listens through Monid first, and the model writes from what it heard.
     const listen = constellation === LISTENING;
     let trail: UIState['gen']['trail'] = [], heard: UIState['gen']['heard'] = [];
+    let listenId: string | null = null;
     try {
       let text = '';
       let provider = 'checked-in replay', model = '';
+      let replayVoice: (typeof REPLAYS)[number]['voice'] | undefined;
       let ms = 0;
       if (source === 'live') {
         const out = await streamSky({ constellation, seed, previousIds: this.usedIds, listen, inject: this.inject ?? undefined }, abort.signal, (full) => patch({ text: full }), {
           trail: (step) => { trail = [...trail, step]; patch({ trail }); this.say(`Monid ${step.kind}: ${step.text}.`); },
-          heard: (items) => { heard = items; patch({ heard }); },
+          heard: (items, listen) => { heard = items; listenId = listen; patch({ heard }); },
         });
         text = out.text; provider = out.meta.provider; model = out.meta.model; ms = out.meta.ms;
         // Injected faults are never presented as live model output.
@@ -553,6 +560,7 @@ export class Game {
         const src = stored?.source ?? replay?.source ?? '';
         if (stored) provider = 'your last live sky';
         // A recorded listening run replays its Monid trail and what was heard, as they happened.
+        if (!stored) replayVoice = replay?.voice;
         if (!stored && replay?.trail) {
           for (const step of replay.trail) { if (requestId !== this.genSeq) return; trail = [...trail, step]; patch({ trail }); await this.wait(0.45); }
           heard = replay.heard ?? [];
@@ -579,6 +587,8 @@ export class Game {
         this.usedIds.push(...result.ids.laws, ...result.ids.words);
         try { localStorage.setItem(LAST_SKY_KEY, JSON.stringify({ source: result.source, constellation })); } catch { /* storage is optional */ }
       }
+      // Pip will say what was heard. The clip is asked for now, while the sky turns.
+      const voice = result.heard ? this.heardVoice(result.heard.title, { source, label, seed, listenId, replayVoice }) : null;
       await this.wait(1.1);
       if (requestId !== this.genSeq) return;
       const cur = this.store.get().program;
@@ -587,12 +597,52 @@ export class Game {
       this.transition(() => {
         this.load(result, { origin: label, title: result.heard ? 'Another sky: heard on Earth' : `Another sky: ${constellation}`, chamber: -1, provider, model, constellation, seed });
         this.store.set({ picker: false });
+        if (voice) void this.sayHeard(voice, this.store.get().loadNo);
       });
     } catch (err) {
       if (abort.signal.aborted || requestId !== this.genSeq) return;
       patch({ status: 'failed', errors: [String((err as Error)?.message ?? err)] });
       this.say('This sky could not be written. The current world is unchanged.');
     }
+  }
+
+  /**
+   * Pip's line about what the star heard, and its voice when there is one: spoken
+   * live through Monid for a live sky (only with the sound on, so a muted game
+   * spends nothing), the recording of a real run for the replay, and none for a
+   * stored sky. The words are the same either way (`heardLine`).
+   */
+  private heardVoice(title: string, o: { source: 'live' | 'replay' | 'last'; label: 'Live' | 'Replay' | 'Test'; seed: number; listenId: string | null; replayVoice?: { title: string; seed: number; file: string } }): { line: Line & { text: string }; clip: Promise<SpokenLine & { audio: ArrayBuffer } | null> } {
+    const fail = (err: unknown): null => { this.say(`Pip's live voice is not available: ${String((err as Error)?.message ?? err)}`); return null; };
+    if (o.source === 'live' && o.listenId && this.audio.audible()) {
+      const clip = requestVoice({ listen: o.listenId, title, seed: o.seed }).catch(fail);
+      return { line: o.label === 'Test' ? heardLine(title, 0) : heardLine(title, o.seed), clip };
+    }
+    if (o.source === 'replay' && o.replayVoice?.title === title && this.audio.audible()) {
+      const rv = o.replayVoice;
+      const clip = fetchClip(rv.file).then((audio) => ({ url: rv.file, ...heardLine(title, rv.seed), label: 'Replay' as const, audio })).catch(fail);
+      return { line: heardLine(title, rv.seed), clip };
+    }
+    return { line: heardLine(title, o.replayVoice?.title === title ? o.replayVoice.seed : o.seed), clip: Promise.resolve(null) };
+  }
+
+  /**
+   * Once the sky written from Earth is in: hands Pip her line about what was heard,
+   * with its voice if it came in time, otherwise as words in her bubble. Dropped
+   * if the player has moved on to another world.
+   */
+  private async sayHeard(v: { line: Line & { text: string }; clip: Promise<SpokenLine & { audio: ArrayBuffer } | null> }, loadNo: number): Promise<void> {
+    this.audio.dropVoice(HEARD_LINE_ID);
+    let clip: (SpokenLine & { audio: ArrayBuffer }) | null = null;
+    // A live line takes about 5 to 9 s through Monid; after 20 s she says it without a voice.
+    clip = await Promise.race([v.clip, new Promise<null>((done) => setTimeout(() => done(null), 20_000))]);
+    if (this.store.get().loadNo !== loadNo) return;
+    const voiced = clip ? await this.audio.addVoice(HEARD_LINE_ID, clip.audio) : false;
+    if (this.store.get().loadNo !== loadNo) return;
+    this.liveLines.set(HEARD_LINE_ID, { id: HEARD_LINE_ID, tts: voiced && clip ? clip.tts || v.line.tts : v.line.tts });
+    this.heardVia = voiced && clip ? clip.label : null;
+    if (voiced && clip?.label === 'Live') this.say(`Pip's line was spoken live through Monid by ElevenLabs${clip.costUsd ? `, $${clip.costUsd.toFixed(4)}` : ''}.`);
+    this.story.add(HEARD_LINE_ID, this.t);
   }
 
   /**
@@ -656,7 +706,7 @@ export class Game {
     const stream = info.origin === 'Fixture' && st.screen === 'play' && !this.revealed.has(acc.sceneId);
     if (stream) this.revealed.add(acc.sceneId);
     this.revealN = stream ? 0 : null;
-    this.story.load(info.chamber >= 0 ? CHAMBERS[info.chamber].id : null, this.t, acc.scene.laws[0]?.effect);
+    this.story.load(info.chamber >= 0 ? CHAMBERS[info.chamber].id : null, this.t, acc.scene.laws[0]?.effect, { heard: !!acc.heard });
     this.dialogueEnd = -1;
     this.audio.setDrone(acc.scene.goal.type === 'escape' ? 0.55 : 1);
     // Each kind of place has its own key; a new law over the same place keeps it.
@@ -1019,7 +1069,7 @@ export class Game {
   }
 
   private speak(id: string): void {
-    const line = LINE[id];
+    const line = LINE[id] ?? this.liveLines.get(id);
     if (!line) return;
     const text = subtitle(line);
     // Long enough to read even with the sound off.
@@ -1030,7 +1080,8 @@ export class Game {
     this.audio.speak(id);
     this.dialogueEnd = this.t + seconds + 0.9;
     this.story.hold(this.t + seconds + 0.5);
-    this.store.set({ dialogue: { n: ++this.dialogueN, id, text, seconds, words } });
+    const via = id === HEARD_LINE_ID && timing ? this.heardVia ?? undefined : undefined;
+    this.store.set({ dialogue: { n: ++this.dialogueN, id, text, seconds, words, ...(via ? { via } : {}) } });
     this.say(`Pip: ${text}`);
   }
 

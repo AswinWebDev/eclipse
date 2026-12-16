@@ -16,7 +16,25 @@ import Anthropic from '@anthropic-ai/sdk';
 export interface StreamArgs { system: string; user: string; signal: AbortSignal; onText: (delta: string) => void }
 /** Tokens used by one request, when the API reports them. */
 export interface Usage { input: number; output: number; reasoning?: number }
-export interface Provider { id: string; model: string; stream(args: StreamArgs): Promise<Usage | void> }
+export interface Provider {
+  id: string;
+  model: string;
+  stream(args: StreamArgs): Promise<Usage | void>;
+  /** One turn of a conversation with tools, not streamed. Absent where this code does not offer the model tools. */
+  toolTurn?(args: ToolTurnArgs): Promise<ToolTurn>;
+}
+
+/** A tool the model may call, as an OpenAI-compatible function. */
+export interface ToolSpec { name: string; description: string; parameters: Record<string, unknown> }
+/** One call the model made: its id (to answer it), the tool, and its arguments, parsed. */
+export interface ToolCall { id: string; name: string; args: Record<string, unknown> }
+/** A message of a conversation with tools, in the Chat Completions shape. */
+export type ChatMessage =
+  | { role: 'system' | 'user'; content: string }
+  | { role: 'assistant'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }
+  | { role: 'tool'; tool_call_id: string; content: string };
+export interface ToolTurnArgs { messages: ChatMessage[]; tools: ToolSpec[]; signal?: AbortSignal }
+export interface ToolTurn { text: string; calls: ToolCall[]; usage?: Usage }
 export interface ProviderStatus { available: boolean; provider: string; model: string; reason: string }
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -215,6 +233,48 @@ export function compatibleProvider(opts: { id: string; baseUrl: string; key: str
       if (finish === 'length') throw new Error('The model ran out of room before finishing the program.');
       if (finish === 'content_filter') throw new Error('The model declined this request.');
       return usage;
+    },
+
+    async toolTurn({ messages, tools, signal }) {
+      const body: Record<string, unknown> = {
+        model,
+        messages,
+        tools: tools.map((t) => ({ type: 'function', function: t })),
+        tool_choice: 'auto',
+        // A turn here is a choice or two, not a program.
+        max_completion_tokens: 1500,
+        reasoning_effort: 'low',
+      };
+      if (venice) body.venice_parameters = { include_venice_system_prompt: false, strip_thinking_response: true };
+      let res: Response;
+      try {
+        res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST', signal,
+          headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        throw new Error('The server could not reach the model.', { cause: err });
+      }
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => '')).slice(0, 200);
+        if (res.status === 401 || res.status === 403) throw new Error('The server\'s model credentials were rejected.');
+        if (res.status === 402) throw new Error('The model account is out of credit.');
+        if (res.status === 429) throw new Error('The model is rate limited right now. Try again in a moment.');
+        throw new Error(`The model request failed (${res.status})${detail ? ': ' + detail : ''}.`);
+      }
+      const json = (await res.json()) as { choices?: { message?: { content?: string | null; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+      const msg = json.choices?.[0]?.message;
+      const calls: ToolCall[] = [];
+      for (const [i, c] of (msg?.tool_calls ?? []).entries()) {
+        const name = c.function?.name;
+        if (!name) continue;
+        let args: Record<string, unknown> = {};
+        // A call whose arguments do not parse is still a call: the tool fills in its defaults.
+        try { const a = JSON.parse(c.function?.arguments || '{}'); if (a && typeof a === 'object') args = a; } catch { /* keep {} */ }
+        calls.push({ id: c.id || `call_${i}`, name, args });
+      }
+      return { text: typeof msg?.content === 'string' ? msg.content : '', calls, usage: json.usage ? { input: json.usage.prompt_tokens ?? 0, output: json.usage.completion_tokens ?? 0 } : undefined };
     },
   };
 }
