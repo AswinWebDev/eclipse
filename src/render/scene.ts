@@ -44,6 +44,11 @@ export interface View {
   sign?: { x: number; y: number; n: number; k: number; read: number | null } | null;
   /** The region this world belongs to: its sky and its background life. */
   region?: Region | null;
+  /**
+   * Hands mode with buttons on screen: where each index fingertip is and how far its press
+   * has run, 0..1. With `above`, a menu covers the sky and the hands are drawn over it.
+   */
+  menu?: { tips: { x: number; y: number; k: number }[]; above: boolean } | null;
 }
 
 interface Star { x: number; y: number; r: number; a: number; tw: number; ph: number; depth: number; warm: boolean }
@@ -51,12 +56,17 @@ interface Particle { x: number; y: number; vx: number; vy: number; life: number;
 interface Rock { x: number; y: number; size: number; rot: number; vr: number; speed: number; shape: number[] }
 
 const GOLD = '#f6c768';
+/** A hand over a menu: see-through, so the words under it still read, with a bright rim. */
+const MENU_HAND: HandStyle = { ...HAND_STYLES.idle, rim: '#e9e4ff', rimWidth: 2.6, alpha: 0.55 };
 
 export class SceneRenderer {
   private bg: HTMLCanvasElement;
   private fg: HTMLCanvasElement;
+  /** Above the DOM menus: only hands and fingertips over a menu are drawn here. */
+  private top: HTMLCanvasElement;
   private b: CanvasRenderingContext2D;
   private f: CanvasRenderingContext2D;
+  private u: CanvasRenderingContext2D;
   private k = 1;
   private stars: Star[] = [];
   private rocks: Rock[] = [];
@@ -81,11 +91,13 @@ export class SceneRenderer {
   private guideA = 0;
   private guideAt: { x: number; y: number; side: 1 | -1 } | null = null;
 
-  constructor(bg: HTMLCanvasElement, fg: HTMLCanvasElement) {
+  constructor(bg: HTMLCanvasElement, fg: HTMLCanvasElement, top: HTMLCanvasElement) {
     this.bg = bg;
     this.fg = fg;
+    this.top = top;
     this.b = bg.getContext('2d')!;
     this.f = fg.getContext('2d')!;
+    this.u = top.getContext('2d')!;
     this.reseed(1);
   }
 
@@ -101,7 +113,7 @@ export class SceneRenderer {
     // Text is DOM and stays sharp, so the canvases need not match a Retina display pixel for pixel.
     const cap = this.quality === 2 ? 2240 : 1600;
     const dpr = Math.min(2, window.devicePixelRatio || 1, cap / Math.max(1, cssW));
-    for (const c of [this.bg, this.fg]) {
+    for (const c of [this.bg, this.fg, this.top]) {
       c.width = Math.max(2, Math.round(cssW * dpr));
       c.height = Math.max(2, Math.round(cssH * dpr));
     }
@@ -250,6 +262,39 @@ export class SceneRenderer {
 
     this.drawBack(v, L);
     this.drawFront(v, L);
+    this.drawTop(v);
+  }
+
+  /**
+   * Over a menu the hands are drawn above it, see-through so the buttons still read, and
+   * every fingertip that can press gets a bright point whose ring fills as the press runs.
+   */
+  private drawTop(v: View): void {
+    const c = this.u, k = this.k, m = v.menu;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, this.top.width, this.top.height);
+    if (!m) return;
+    c.setTransform(k, 0, 0, k, 0, 0);
+    if (m.above) for (const h of v.hands) this.hands.draw(c, h.lm, MENU_HAND, k, v.t);
+    for (const p of m.tips) {
+      c.save();
+      c.shadowColor = 'rgba(255,214,140,0.9)';
+      c.shadowBlur = 12 * k;
+      c.fillStyle = '#fff3d6';
+      c.beginPath(); c.arc(p.x, p.y, 7, 0, 6.2832); c.fill();
+      c.shadowBlur = 0;
+      c.lineWidth = 2;
+      c.strokeStyle = 'rgba(4,3,15,0.85)';
+      c.beginPath(); c.arc(p.x, p.y, 8, 0, 6.2832); c.stroke();
+      c.lineWidth = 3.5;
+      c.strokeStyle = 'rgba(246,199,104,0.3)';
+      c.beginPath(); c.arc(p.x, p.y, 17, 0, 6.2832); c.stroke();
+      if (p.k > 0) {
+        c.strokeStyle = GOLD;
+        c.beginPath(); c.arc(p.x, p.y, 17, -Math.PI / 2, -Math.PI / 2 + p.k * 6.2832); c.stroke();
+      }
+      c.restore();
+    }
   }
 
   // ---------------------------------------------------------------- intro
@@ -358,6 +403,7 @@ export class SceneRenderer {
     c.fillRect(0, H - bars, W, bars);
     const black = Math.max(1 - ease(it / 1.6), fadeOut(it));
     if (black > 0.001) { c.fillStyle = `rgba(2,1,9,${black})`; c.fillRect(0, 0, W, H); }
+    this.drawTop(v);
   }
 
   /** A courier's capsule with Pip at its window. */
@@ -1201,8 +1247,8 @@ export class SceneRenderer {
     this.guideA += ((v.guide && !v.lost ? 1 : 0) - this.guideA) * Math.min(1, dt * 5 + (v.reducedMotion ? 1 : 0));
     if (this.guideAt && this.guideA > 0.02) this.drawGuide(c, this.guideAt, e, t, k, v.reducedMotion);
 
-    // Hands.
-    for (const h of v.hands) {
+    // Hands; over a menu they are drawn on the top layer instead.
+    for (const h of v.menu?.above ? [] : v.hands) {
       const { style, solid } = this.handStyle(h, e);
       this.hands.draw(c, h.lm, style, k, t, h.role === 'palm' ? L?.beam : undefined);
       if (h.role === 'palm' && h.contour && e) {

@@ -41,7 +41,7 @@ export interface LawRuntime {
 }
 
 interface Hand { id: number; lm: Landmarks }
-interface Elements { stage: HTMLElement; bg: HTMLCanvasElement; fg: HTMLCanvasElement; world: HTMLElement; ui: HTMLElement }
+interface Elements { stage: HTMLElement; bg: HTMLCanvasElement; fg: HTMLCanvasElement; top: HTMLCanvasElement; world: HTMLElement; ui: HTMLElement }
 
 const LAST_SKY_KEY = 'eclipse.lastSky';
 /**
@@ -52,6 +52,9 @@ const LAST_SKY_KEY = 'eclipse.lastSky';
  * model is shown as it arrives.
  */
 const SHOW = { chars: 4, every: 0.02, catchUp: 1.5 };
+
+/** A press with a hand: held for `ticks` simulation steps; the fingertip may be `slack` px outside the button. */
+const DWELL = { ticks: 54, slack: 8 };
 
 /** localStorage, or null where the browser refuses it. */
 function safeStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
@@ -125,6 +128,8 @@ export class Game {
   private resumeChamber = 1;
   private chambers: AcceptedProgram[] = [];
   private dwell = new Map<Element, number>();
+  /** Fingertips over the menus this frame, for the top layer; null when no button is on screen. */
+  private menu: View['menu'] = null;
   /** Signs shown to the current world, keyed by the word they rewrite. */
   private signs: Record<string, number> = {};
   private signReader = new SignReader();
@@ -205,7 +210,7 @@ export class Game {
 
   attach(els: Elements): void {
     this.els = els;
-    this.renderer = new SceneRenderer(els.bg, els.fg);
+    this.renderer = new SceneRenderer(els.bg, els.fg, els.top);
     this.pointer = new PointerInput(els.stage, (x, y) => this.toWorld(x, y));
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(els.stage);
@@ -1020,6 +1025,7 @@ export class Game {
     const hands = this.sampleHands(st);
     this.hands = hands;
     if (st.inputMode === 'hands' && st.screen !== 'title') this.updateDwell(hands);
+    else this.menu = null;
     // Advice on distance, only from a real camera.
     const hint = st.inputMode === 'hands' && !this.auto && this.camera.state === 'on' && st.screen === 'play' ? this.camera.distance.hint : null;
     if (hint !== st.distanceHint) {
@@ -1205,24 +1211,39 @@ export class Game {
     return true;
   }
 
-  /** In hands mode, holding a fingertip over a button presses it. */
+  /**
+   * In hands mode, holding the index fingertip over a button presses it. Only the fingertip
+   * counts, and each hand presses one button at most: the one under it, or the nearest
+   * within a few pixels. The fingertips are drawn above the menus, so you see what presses.
+   */
   private updateDwell(hands: Hand[]): void {
+    this.menu = null;
     const world = this.els?.ui;
     if (!world) return;
-    const buttons = world.querySelectorAll<HTMLElement>('[data-dwell]');
+    const buttons = [...world.querySelectorAll<HTMLElement>('[data-dwell]')];
     if (!buttons.length) { this.dwell.clear(); return; }
-    for (const b of buttons) {
-      const r = this.rectOf(b);
-      const over = hands.some((h) => {
-        const tip = h.lm[8], c = palmCenter(h.lm);
-        const inside = (p: Pt): boolean => p.x >= r.x - 10 && p.x <= r.x + r.w + 10 && p.y >= r.y - 10 && p.y <= r.y + r.h + 10;
-        return inside(tip) || inside(c);
+    const rects = buttons.map((b) => this.rectOf(b));
+    const under = hands.map((h) => {
+      const tip = h.lm[8];
+      let best = -1, bestD = DWELL.slack;
+      rects.forEach((r, i) => {
+        if (r.w <= 0 || r.h <= 0) return;
+        const d = Math.hypot(Math.max(r.x - tip.x, 0, tip.x - r.x - r.w), Math.max(r.y - tip.y, 0, tip.y - r.y - r.h));
+        if (d < bestD || (best < 0 && d <= bestD)) { best = i; bestD = d; }
       });
-      const v = over ? (this.dwell.get(b) ?? 0) + 1 : 0;
+      return best;
+    });
+    buttons.forEach((b, i) => {
+      const v = under.includes(i) ? (this.dwell.get(b) ?? 0) + 1 : 0;
       this.dwell.set(b, v);
-      b.style.setProperty('--dwell', String(Math.min(1, v / 54)));
-      if (v === 54) { this.dwell.set(b, -40); b.click(); }
-    }
+      b.style.setProperty('--dwell', String(clamp(v / DWELL.ticks, 0, 1)));
+      if (v === DWELL.ticks) { this.dwell.set(b, -40); b.click(); }
+    });
+    const st = this.store.get();
+    this.menu = {
+      tips: hands.map((h, j) => ({ x: h.lm[8].x, y: h.lm[8].y, k: under[j] >= 0 ? clamp((this.dwell.get(buttons[under[j]]) ?? 0) / DWELL.ticks, 0, 1) : 0 })),
+      above: st.picker || st.map,
+    };
   }
 
   private notifyWord(id: string, covered: boolean): void {
@@ -1364,6 +1385,7 @@ export class Game {
       sign: st.inputMode === 'hands' && this.signWords().length && this.signReader.at
         ? { x: this.signReader.at.x, y: this.signReader.at.y, n: this.signReader.showing, k: this.signReader.progress, read: this.signReader.value }
         : null,
+      menu: st.screen !== 'title' ? this.menu : null,
     };
     if (st.screen === 'intro' && this.introT >= 0) {
       this.renderer?.drawIntro({ ...view, engine: null, hands: [], targets: [], guide: null, lost: false, wipe: 0 }, this.introT);

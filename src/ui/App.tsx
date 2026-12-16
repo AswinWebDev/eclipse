@@ -415,12 +415,13 @@ export function App(): ReactNode {
   const stage = useRef<HTMLDivElement>(null);
   const bg = useRef<HTMLCanvasElement>(null);
   const fg = useRef<HTMLCanvasElement>(null);
+  const top = useRef<HTMLCanvasElement>(null);
   const world = useRef<HTMLDivElement>(null);
   const ui = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!stage.current || !bg.current || !fg.current || !world.current || !ui.current) return;
-    game.attach({ stage: stage.current, bg: bg.current, fg: fg.current, world: world.current, ui: ui.current });
+    if (!stage.current || !bg.current || !fg.current || !top.current || !world.current || !ui.current) return;
+    game.attach({ stage: stage.current, bg: bg.current, fg: fg.current, top: top.current, world: world.current, ui: ui.current });
     return () => game.detach();
   }, []);
 
@@ -446,6 +447,8 @@ export function App(): ReactNode {
             <Credits s={s} />
             <SkyMap s={s} />
           </div>
+          {/* Above the menus: the hands while a menu covers the sky, and the fingertip that presses. */}
+          <canvas ref={top} className="layer" aria-hidden="true" />
           {s.screen === 'title' ? <Title s={s} /> : null}
           <Hud s={s} />
         </div>
