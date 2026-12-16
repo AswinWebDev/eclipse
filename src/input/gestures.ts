@@ -66,10 +66,18 @@ export class SignReader {
   }
 }
 
-/** Tuning for drum strikes. Check against Aswin's hands before changing. */
+/**
+ * Tuning for drum strikes. Aswin's first real-hand try (16 December): beats only
+ * counted sometimes. A strike used to count only where the hand stopped, and only
+ * if it stopped on the drum, but a real beat goes through the drum and stops below
+ * it. Now the moment a fast palm passes down through a drum's skin is the strike,
+ * and stopping on a drum still counts too.
+ */
 export const STRIKE = {
   /** The palm must come down at least this fast, in hand lengths (wrist to middle knuckle) per second. */
-  minSpeed: 5.5,
+  minSpeed: 4.2,
+  /** Passing through: how far beside the drum's edge the palm may be, in hand lengths. */
+  across: 0.6,
   /** The strike lands when the hand has slowed to this share of its top speed. */
   settle: 0.45,
   /** Where it lands must be within the drum's radius plus this many hand lengths. */
@@ -83,7 +91,8 @@ export const STRIKE = {
  * on or just above a drum strikes it once. Pure, from landmarks only.
  */
 export class StrikeReader {
-  private track = new Map<number, { ys: number[]; peak: number; cool: number }>();
+  /** Per hand: recent palm heights, the downstroke's top speed, ticks of refractory, and whether this downstroke has already struck. */
+  private track = new Map<number, { ys: number[]; peak: number; cool: number; done: boolean }>();
 
   reset(): void { this.track.clear(); }
 
@@ -95,13 +104,25 @@ export class StrikeReader {
       live.add(h.id);
       const c = palmCenter(h.lm), s = handScale(h.lm);
       let tr = this.track.get(h.id);
-      if (!tr) { tr = { ys: [], peak: 0, cool: 0 }; this.track.set(h.id, tr); }
+      if (!tr) { tr = { ys: [], peak: 0, cool: 0, done: false }; this.track.set(h.id, tr); }
+      const prevY = tr.ys.length ? tr.ys[tr.ys.length - 1] : c.y;
       tr.ys.push(c.y);
       if (tr.ys.length > 4) tr.ys.shift();
       if (tr.cool > 0) tr.cool--;
       // Downward speed over the last three ticks, in hand lengths per second.
-      const vy = tr.ys.length >= 4 ? (tr.ys[3] - tr.ys[0]) / (3 * dt) / s : 0;
-      if (vy <= 0) { tr.peak = 0; continue; }
+      const vy = tr.ys.length >= 4 ? (tr.ys[3] - tr.ys[0]) / (3 * dt) / s : tr.ys.length >= 2 ? (c.y - tr.ys[0]) / ((tr.ys.length - 1) * dt) / s : 0;
+      // Through the skin: a fast palm crossing a drum's top on its way down is a beat, wherever it stops.
+      if (vy >= STRIKE.minSpeed && tr.cool === 0 && !tr.done) {
+        let hit = -1;
+        drums.forEach((d, k) => {
+          const skin = d.y - d.r * 0.5;
+          if (hit < 0 && prevY < skin && c.y >= skin && Math.abs(c.x - d.x) <= d.r + STRIKE.across * s) hit = k;
+        });
+        if (hit >= 0) { out.push(hit); tr.cool = STRIKE.refractory; tr.peak = 0; tr.done = true; continue; }
+      }
+      // A hand that rises (or holds still) is ready for its next beat.
+      if (vy <= 0) { tr.peak = 0; tr.done = false; continue; }
+      if (tr.done) continue;
       if (vy > tr.peak) { tr.peak = vy; continue; }
       if (tr.peak >= STRIKE.minSpeed && vy < tr.peak * STRIKE.settle) {
         tr.peak = 0;
@@ -111,7 +132,7 @@ export class StrikeReader {
           const dd = Math.hypot(c.x - d.x, c.y - d.y);
           if (dd <= d.r + STRIKE.reach * s && dd < bestD) { best = k; bestD = dd; }
         });
-        if (best >= 0) { out.push(best); tr.cool = STRIKE.refractory; }
+        if (best >= 0) { out.push(best); tr.cool = STRIKE.refractory; tr.done = true; }
       }
     }
     for (const id of [...this.track.keys()]) if (!live.has(id)) this.track.delete(id);

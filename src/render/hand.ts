@@ -27,6 +27,9 @@ export const HAND_STYLES = {
 
 interface Star { x: number; y: number; r: number; a: number; p: number }
 
+/** How much forearm is drawn past the wrist, in hand scales (wrist to middle knuckle). It was 1.25: a whole arm. */
+export const FOREARM = 0.5;
+
 export class HandPainter {
   private layer = document.createElement('canvas');
   private lctx = this.layer.getContext('2d')!;
@@ -75,7 +78,8 @@ export class HandPainter {
     const l = Math.hypot(ux, uy) || 1;
     ux /= l; uy /= l;
     const w = { x: lm[0].x - ux * s * 0.12, y: lm[0].y - uy * s * 0.12 };
-    return { w, e: { x: w.x + ux * s * 1.25, y: w.y + uy * s * 1.25 } };
+    // Only a short stub of wrist, fading into the sky: the hand is what plays, not the arm.
+    return { w, e: { x: w.x + ux * s * FOREARM, y: w.y + uy * s * FOREARM } };
   }
 
   /**
@@ -106,8 +110,8 @@ export class HandPainter {
       // Dissolve the forearm into the sky.
       const g = c.createLinearGradient(fa.w.x, fa.w.y, fa.e.x, fa.e.y);
       g.addColorStop(0, 'rgba(0,0,0,0)');
-      g.addColorStop(0.2, 'rgba(0,0,0,0)');
-      g.addColorStop(1, 'rgba(0,0,0,1)');
+      g.addColorStop(0.08, 'rgba(0,0,0,0)');
+      g.addColorStop(0.85, 'rgba(0,0,0,1)');
       c.globalCompositeOperation = 'destination-out';
       c.fillStyle = g;
       c.fillRect(bx, by, bw, bh);

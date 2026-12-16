@@ -56,6 +56,31 @@ describe('reading a strike', () => {
     expect(slap(new StrikeReader(), { x: 1300, y: 300 }, 1, 190, 6)).toEqual([]);
   });
 
+  // A real beat does not stop on the drum: it goes through and stops below (Aswin, 16 December).
+  const through = (r: StrikeReader, d: { x: number; y: number; r: number }, size: number, dx = 0, frames = 8, from = 200 * size, below = 260 * size): number[] => {
+    const out: number[] = [];
+    const y0 = d.y - from, y1 = d.y + below;
+    for (let i = 0; i < 12; i++) out.push(...r.update([{ id: 1, lm: offeredHand(d.x + dx, y0, -1, size) }], drums, DT));
+    for (let i = 1; i <= frames; i++) out.push(...r.update([{ id: 1, lm: offeredHand(d.x + dx, y0 + (y1 - y0) * (i / frames), -1, size) }], drums, DT));
+    for (let i = 0; i < 40; i++) out.push(...r.update([{ id: 1, lm: offeredHand(d.x + dx, y1, -1, size) }], drums, DT));
+    return out;
+  };
+  for (const size of [1, 2]) {
+    it(`a beat that passes through the drum and stops well below it strikes once (hand size ${size})`, () => {
+      expect(through(new StrikeReader(), drums[1], size)).toEqual([1]);
+    });
+  }
+
+  it('passing fast beside a drum, or starting below it, does not strike', () => {
+    expect(through(new StrikeReader(), drums[1], 1, 420)).toEqual([]);
+    expect(through(new StrikeReader(), drums[1], 1, 0, 8, -80, 300)).toEqual([]);
+  });
+
+  it('beat after beat: a hand that lifts again strikes again', () => {
+    const r = new StrikeReader();
+    expect([...through(r, drums[0], 1), ...through(r, drums[0], 1)]).toEqual([0, 0]);
+  });
+
   it('the same hand cannot strike twice within the refractory time', () => {
     const r = new StrikeReader();
     expect(slap(r, drums[0], 1, 190, 6)).toEqual([0]);
