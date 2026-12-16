@@ -4,6 +4,15 @@
 // picture and the sound.
 import type { EngineEvent, LawSpec, SceneSpec } from '../game/types.ts';
 import { GOAL_TEXT } from '../openui/grammar.ts';
+import { numeralText } from '../game/effects.ts';
+import { getLayout } from '../game/layouts.ts';
+
+/** "first", "second", "third": a drum by its place from the left of the screen. */
+function drumName(scene: SceneSpec, k: number): string {
+  const drums = getLayout(scene.layoutId).drums ?? [];
+  const rank = [...drums].sort((a, b) => a.x - b.x).indexOf(drums[k]);
+  return ['first', 'second', 'third', 'fourth'][rank] ?? 'a';
+}
 
 /** The law as it reads with its phrase covered or uncovered. */
 export function lawSentence(law: LawSpec, covered: boolean): string {
@@ -24,6 +33,19 @@ export function eventLine(ev: EngineEvent, scene: SceneSpec): string | null {
       if (!law) return null;
       return ev.type === 'law_on' ? `The law now reads: ${lawSentence(law, true)}` : `The law reads again: ${lawSentence(law, false)}`;
     }
+    case 'sign': {
+      const law = scene.laws.find((l) => l.phrase.id === ev.id);
+      if (!law || !ev.v) return null;
+      return `The law now reads: ${(law.prefix + numeralText(ev.v) + law.suffix).replace(/\s+/g, ' ').trim()}`;
+    }
+    case 'wave_feel': return 'The astronaut feels the sound, but it does not move her.';
+    case 'wave_kick': return 'The sound throws the astronaut upward.';
+    case 'call': return `The star beats the ${drumName(scene, ev.v ?? 0)} drum.`;
+    case 'listen': return 'Your turn: play the same drums in the same order.';
+    case 'echo_miss': return 'Not the same. The star plays its pattern again.';
+    case 'echo_done': return 'You answered the star. The curtain of light opens.';
+    case 'path_enter': return 'The astronaut walks out on the path of stars.';
+    case 'path_crumble': return 'The path gives way under the astronaut.';
     case 'fall': return 'The astronaut lets go and falls.';
     case 'fallthrough': return 'The astronaut falls through your palm.';
     case 'land': return ev.slot != null ? 'The astronaut lands on your palm.' : 'The astronaut lands on a ledge.';

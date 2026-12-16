@@ -46,7 +46,24 @@ export const LINES: Line[] = [
   L('threshold_open', "It's letting me in!"),
   L('threshold_win', "[quietly] Whoever writes these laws... I think they're lonely."),
 
-  // VI to VIII: two laws at once.
+  // The crossroads: she can't see the way, and you can't speak.
+  L('crossroads_start', "[confused] Uh... which way? My map's fried. Can you tell me?"),
+  L('crossroads_mute', "[pause] Oh. You can't talk, can you? [brightly] Okay! Hold up fingers. I'll follow the number."),
+  L('crossroads_sign', 'That one? Okay. Here I go!'),
+  L('crossroads_broken', '[yelps] That one was broken! Pick another?'),
+  L('crossroads_dead', 'Dead end. Back the way I came?'),
+  L('crossroads_win', "[laughs] Who needs words? We've got fingers."),
+
+  // The drum: the signal was a rhythm all along.
+  L('drum_start', "Drums! Made of starlight. [pause] They won't budge me, though."),
+  L('drum_feel', "I can feel that in my boots. But it won't lift me."),
+  L('drum_kick', '[squeals] Whoa! Again! Again!'),
+  L('drum_call', "[gasps] Wait. It's... drumming back? It's talking!"),
+  L('drum_listen', 'Play it back! Same drums, same order!'),
+  L('drum_wrong', 'Hmm. Not quite. Listen again.'),
+  L('drum_win', '[softly] Four hundred days... and it was a song. You answered it.'),
+
+  // Two laws at once.
   L('relay_start', "Two laws at once. You'll need both hands, partner."),
   L('relay_win', 'Teamwork!'),
   L('ascent_start', "Up to the bell again. I'd hold my breath, but... leaky suit."),

@@ -17,7 +17,7 @@ describe('chambers with two laws', () => {
   it('the campaign has three of them, before the ending', () => {
     expect(compounds.map((c) => c.id)).toEqual(['relay', 'ascent', 'leap']);
     expect(CHAMBERS[CHAMBERS.length - 1].id).toBe('ending');
-    expect(CHAMBERS.length).toBe(9);
+    expect(CHAMBERS.map((c) => c.id)).toEqual(['catch', 'bell', 'tide', 'clock', 'threshold', 'crossroads', 'drum', 'relay', 'ascent', 'leap', 'ending']);
   });
 
   for (const c of compounds) {

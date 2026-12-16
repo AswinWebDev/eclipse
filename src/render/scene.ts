@@ -5,17 +5,18 @@ import type { Engine, Palm, Pilot } from '../game/engine.ts';
 import { INTRO, fadeOut, handsUp, pipAt, shipAt } from './intro.ts';
 import { surfaceY } from '../game/engine.ts';
 import { PHYS } from '../game/effects.ts';
-import { edgeX, outward, type LayoutDef, type Platform } from '../game/layouts.ts';
+import { edgeX, inBeam, outward, pathPoint, type LayoutDef, type Platform } from '../game/layouts.ts';
 import { H, W, clamp, hashString, rng, type EngineEvent, type Pt } from '../game/types.ts';
 import type { Rect } from '../game/cover.ts';
-import { palmContour, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import type { Region } from '../game/regions.ts';
+import { offeredHand, palmContour, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
 import { HAND_STYLES, HandPainter, type HandStyle } from './hand.ts';
 import { PilotPainter } from './pilot.ts';
 
 export interface HandView {
   id: number;
   lm: Landmarks;
-  role: 'palm' | 'cover' | 'idle';
+  role: 'palm' | 'cover' | 'idle' | 'sign';
   /** Engine slot when the hand is a palm. */
   slot: number;
   contour: Pt[] | null;
@@ -34,11 +35,15 @@ export interface View {
   /** 0..1 progress of the hint eclipse across the first target, or -1. */
   hint: number;
   lost: boolean;
-  /** Where a hand is wanted: a faint palm is drawn there, its landing edge at (x, y). */
-  guide: { x: number; y: number; side: 1 | -1 } | null;
+  /** Where a hand is wanted: a faint palm is drawn there, its landing edge at (x, y). With `sign`, a raised hand instead. */
+  guide: { x: number; y: number; side: 1 | -1; sign?: boolean; drum?: boolean } | null;
   /** 0..1 darkening for the closing title. */
   credits: number;
   seed: number;
+  /** A hand raised to sign: where its fingertips are, what it shows, how close that is to being read, and the sign last read. */
+  sign?: { x: number; y: number; n: number; k: number; read: number | null } | null;
+  /** The region this world belongs to: its sky and its background life. */
+  region?: Region | null;
 }
 
 interface Star { x: number; y: number; r: number; a: number; tw: number; ph: number; depth: number; warm: boolean }
@@ -63,6 +68,10 @@ export class SceneRenderer {
   private bellSwing = 0;
   private bellVel = 0;
   private sunPulse = 0;
+  /** How brightly each drum's skin glows after a strike or the star's call, 0..1. */
+  private drumFlash: number[] = [];
+  /** Which drum the star is calling on, and how fresh the call is, for the beam drawn from the sun. */
+  private callAt: { k: number; a: number } | null = null;
   private fold = 0;
   private leakT = 0;
   private lastEngine: Engine | null = null;
@@ -146,6 +155,25 @@ export class SceneRenderer {
           break;
         case 'law_on':
           this.sunPulse = 1;
+          break;
+        case 'strike':
+          this.drumFlash[e.v ?? 0] = 1;
+          for (let i = 0; i < 10; i++) this.spawn({ x, y: y - 16, vx: (r() - 0.5) * 280, vy: -40 - r() * 160, life: 0, max: 0.45, size: 1.8, color: '#ffe9b8', kind: 'spark', g: 380 });
+          break;
+        case 'call':
+          this.drumFlash[e.v ?? 0] = 1;
+          this.callAt = { k: e.v ?? 0, a: 1 };
+          this.sunPulse = 1;
+          break;
+        case 'wave_kick':
+          for (let i = 0; i < 8; i++) this.spawn({ x, y: y - 30, vx: (r() - 0.5) * 200, vy: -r() * 120, life: 0, max: 0.5, size: 2, color: GOLD, kind: 'spark', g: 200 });
+          break;
+        case 'echo_hit':
+          this.sunPulse = 0.7;
+          break;
+        case 'echo_done':
+          this.sunPulse = 1;
+          for (let i = 0; i < 4; i++) this.spawn({ x: engine.layout.sun.x, y: engine.layout.sun.y, vx: 0, vy: 0, life: -i * 0.15, max: 1.2, size: engine.layout.sun.r + 10 + i * 14, color: GOLD, kind: 'ring', g: 0 });
           break;
         case 'win':
           for (let i = 0; i < 26; i++) {
@@ -352,16 +380,19 @@ export class SceneRenderer {
   private drawBack(v: View, L: LayoutDef | null): void {
     const c = this.b, k = this.k, t = v.t;
     c.setTransform(k, 0, 0, k, 0, 0);
+    // Each region has its own sky.
+    const sky = v.region?.sky ?? ['#06051a', '#110e3b', '#1e1553'];
+    const haze = v.region?.haze ?? ['rgba(92,52,160,0.20)', 'rgba(40,62,150,0.16)'];
     const g = c.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#06051a');
-    g.addColorStop(0.5, '#110e3b');
-    g.addColorStop(1, '#1e1553');
+    g.addColorStop(0, sky[0]);
+    g.addColorStop(0.5, sky[1]);
+    g.addColorStop(1, sky[2]);
     c.fillStyle = g;
     c.fillRect(0, 0, W, H);
 
     const sun = L?.sun ?? { x: 1180, y: 300, r: 120 };
     // Nebula haze.
-    for (const [nx, ny, nr, col] of [[sun.x - 260, sun.y + 180, 620, 'rgba(92,52,160,0.20)'], [W - sun.x + 60, 660, 560, 'rgba(40,62,150,0.16)']] as const) {
+    for (const [nx, ny, nr, col] of [[sun.x - 260, sun.y + 180, 620, haze[0]], [W - sun.x + 60, 660, 560, haze[1]]] as const) {
       const ng = c.createRadialGradient(nx, ny, 0, nx, ny, nr);
       ng.addColorStop(0, col);
       ng.addColorStop(1, 'rgba(0,0,0,0)');
@@ -388,22 +419,115 @@ export class SceneRenderer {
     }
     c.globalAlpha = 1;
 
+    if (v.region && v.region.life !== 'none' && L) this.drawLife(c, v.region.life, t, v.reducedMotion);
     this.drawSun(c, sun, t, v);
     if (!L) return;
     const e = v.engine!;
 
     // The line above which a palm cannot hold.
-    const near = e.palms.some((p) => p && Math.abs(p.cy - L.liftTop) < 90);
-    c.fillStyle = `rgba(190,196,255,${near ? 0.34 : 0.13})`;
-    for (let x = 14; x < W; x += 26) { c.beginPath(); c.arc(x, L.liftTop - 4 + Math.sin(x * 0.02 + t * 0.4) * 1.5, 1.1, 0, 6.2832); c.fill(); }
+    // (A place where no palm can hold has no such line.)
+    if (L.liftTop < H) {
+      const near = e.palms.some((p) => p && Math.abs(p.cy - L.liftTop) < 90);
+      c.fillStyle = `rgba(190,196,255,${near ? 0.34 : 0.13})`;
+      for (let x = 14; x < W; x += 26) { c.beginPath(); c.arc(x, L.liftTop - 4 + Math.sin(x * 0.02 + t * 0.4) * 1.5, 1.1, 0, 6.2832); c.fill(); }
+    }
 
     if (L.debris) this.drawDebris(c, L, t, v);
     if (L.beam) this.drawBeam(c, L, t);
+    if (L.paths) this.drawPaths(c, L, e, t, v);
     for (const p of L.platforms) this.drawLedge(c, p, L);
+    if (L.drums) this.drawDrums(c, L, e, t, v);
     if (L.base === 'arch' || L.base === 'bell') this.drawArch(c, L.platforms[0]);
     if (L.bridge && e.bridge) this.drawBridge(c, L, e, t);
     if (L.gate && e.gate) this.drawGate(c, L, e, t, v);
     this.drawGoal(c, L, e, t);
+  }
+
+  /** Life far behind the world: it makes each region a place, and asks nothing of the player. */
+  private drawLife(c: CanvasRenderingContext2D, life: Region['life'], t: number, still: boolean): void {
+    const tt = still ? 0 : t;
+    c.save();
+    if (life === 'whale') {
+      // A star whale, very far away, crossing the sky once a minute or so.
+      const span = W + 900;
+      const x = ((tt * 14 + 300) % span) - 450, y = 250 + Math.sin(tt * 0.18) * 24;
+      const flap = Math.sin(tt * 0.9) * 0.18;
+      c.translate(x, y);
+      c.globalAlpha = 0.16;
+      c.fillStyle = '#9fa8ff';
+      c.beginPath();
+      c.moveTo(-190, 0);
+      c.bezierCurveTo(-150, -58, 60, -70, 170, -12);
+      c.bezierCurveTo(200, 4, 196, 18, 170, 24);
+      c.bezierCurveTo(60, 58, -120, 44, -190, 0);
+      c.fill();
+      // Tail.
+      c.beginPath();
+      c.moveTo(-180, 0);
+      c.quadraticCurveTo(-250, -30 + flap * 80, -290, -60 + flap * 120);
+      c.quadraticCurveTo(-262, -6, -300, 40 + flap * 60);
+      c.quadraticCurveTo(-240, 22, -180, 6);
+      c.fill();
+      // Fin and a line of lights along its belly.
+      c.beginPath(); c.moveTo(20, 30); c.quadraticCurveTo(-10, 80 + flap * 40, -50, 78); c.quadraticCurveTo(-20, 50, -10, 32); c.fill();
+      c.globalAlpha = 0.45;
+      c.fillStyle = '#fff1cf';
+      for (let i = 0; i < 9; i++) { c.beginPath(); c.arc(-140 + i * 34, 30 - Math.sin(i * 0.5) * 6, 1.6, 0, 6.2832); c.fill(); }
+      c.beginPath(); c.arc(132, -6, 2.4, 0, 6.2832); c.fill();
+    } else if (life === 'jelly') {
+      // Jellyfish of light drifting up through the garden.
+      for (let i = 0; i < 6; i++) {
+        const sx = 120 + i * 260 + Math.sin(i * 7.1) * 60;
+        const y = H + 120 - (((tt * (9 + i * 2) + i * 230) % (H + 280)));
+        const x = sx + Math.sin(tt * 0.4 + i) * 22;
+        const pulse = 0.85 + 0.15 * Math.sin(tt * 1.8 + i);
+        const col = i % 2 ? '150,230,240' : '235,160,220';
+        c.globalAlpha = 0.22;
+        c.fillStyle = `rgb(${col})`;
+        c.beginPath(); c.ellipse(x, y, 26 * pulse, 18, 0, Math.PI, 0); c.closePath(); c.fill();
+        c.strokeStyle = `rgba(${col},0.5)`;
+        c.lineWidth = 1.4;
+        for (let k = -2; k <= 2; k++) {
+          c.beginPath();
+          c.moveTo(x + k * 9, y);
+          for (let j = 1; j <= 6; j++) c.lineTo(x + k * 9 + Math.sin(tt * 2 + j * 0.8 + k) * 5, y + j * 10);
+          c.stroke();
+        }
+      }
+    } else if (life === 'embers') {
+      // Warm sparks rising from the works below.
+      for (let i = 0; i < 34; i++) {
+        const x = (i * 197.3 + Math.sin(tt * 0.5 + i) * 30) % W;
+        const y = H - (((tt * (16 + (i % 7) * 4) + i * 91) % (H + 40)));
+        c.globalAlpha = 0.25 + 0.25 * Math.sin(tt * 3 + i);
+        c.fillStyle = i % 3 ? '#ffb877' : '#ffe2b0';
+        c.beginPath(); c.arc(x, y, 1.2 + (i % 3) * 0.5, 0, 6.2832); c.fill();
+      }
+    } else if (life === 'aurora') {
+      // Ribbons of light along the top of the sky.
+      for (let b = 0; b < 3; b++) {
+        const base = 90 + b * 55;
+        const gr = c.createLinearGradient(0, base - 60, 0, base + 90);
+        const col = b === 1 ? '120,140,255' : '80,230,200';
+        gr.addColorStop(0, `rgba(${col},0)`);
+        gr.addColorStop(0.5, `rgba(${col},0.11)`);
+        gr.addColorStop(1, `rgba(${col},0)`);
+        c.fillStyle = gr;
+        c.globalAlpha = 1;
+        c.beginPath();
+        for (let x = 0; x <= W; x += 40) {
+          const y = base + Math.sin(x * 0.004 + tt * 0.25 + b * 2) * 34 + Math.sin(x * 0.011 - tt * 0.4) * 12;
+          if (x === 0) c.moveTo(x, y - 50); else c.lineTo(x, y - 50);
+        }
+        for (let x = W; x >= 0; x -= 40) {
+          const y = base + Math.sin(x * 0.004 + tt * 0.25 + b * 2) * 34 + Math.sin(x * 0.011 - tt * 0.4) * 12;
+          c.lineTo(x, y + 60);
+        }
+        c.closePath();
+        c.fill();
+      }
+    }
+    c.restore();
   }
 
   private drawSun(c: CanvasRenderingContext2D, sun: { x: number; y: number; r: number; bright?: boolean }, t: number, v: View): void {
@@ -576,6 +700,160 @@ export class SceneRenderer {
     c.restore();
   }
 
+  /** Drums of starlight, their rings of sound, the star's call, and how much of its pattern has been played back. */
+  private drawDrums(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number, v: View): void {
+    const drums = L.drums!;
+    const dt = Math.max(0, v.dt);
+    c.save();
+    // The star calls a drum: a thread of light from the sun to it.
+    if (this.callAt && this.callAt.a > 0.02) {
+      const d = drums[this.callAt.k];
+      if (d) {
+        c.globalAlpha = this.callAt.a * 0.7;
+        c.strokeStyle = GOLD;
+        c.lineWidth = 2.5;
+        c.setLineDash([4, 10]);
+        c.lineDashOffset = v.reducedMotion ? 0 : -t * 60;
+        c.beginPath(); c.moveTo(L.sun.x, L.sun.y + L.sun.r); c.lineTo(d.x, d.y - d.r * 0.4); c.stroke();
+        c.setLineDash([]);
+      }
+      this.callAt.a = Math.max(0, this.callAt.a - dt * 1.6);
+    }
+    drums.forEach((d, k) => {
+      const f = (this.drumFlash[k] = Math.max(0, (this.drumFlash[k] ?? 0) - dt * 2.2));
+      const rx = d.r, ry = d.r * 0.42;
+      // Body: a short drum shell hanging in space, with a glow beneath.
+      const glow = c.createRadialGradient(d.x, d.y + 10, 4, d.x, d.y + 10, d.r * 2.2);
+      glow.addColorStop(0, `rgba(255,214,140,${0.14 + f * 0.3})`);
+      glow.addColorStop(1, 'rgba(255,214,140,0)');
+      c.globalAlpha = 1;
+      c.fillStyle = glow;
+      c.beginPath(); c.arc(d.x, d.y + 10, d.r * 2.2, 0, 6.2832); c.fill();
+      c.fillStyle = this.stone(c, d.y, d.y + 46);
+      c.beginPath();
+      c.moveTo(d.x - rx, d.y);
+      c.lineTo(d.x - rx * 0.78, d.y + 44);
+      c.ellipse(d.x, d.y + 44, rx * 0.78, ry * 0.7, 0, Math.PI, 0, true);
+      c.lineTo(d.x + rx, d.y);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = 'rgba(246,199,104,0.5)';
+      c.lineWidth = 1.4;
+      for (const yy of [14, 30]) { c.beginPath(); c.ellipse(d.x, d.y + yy, rx * (1 - yy / 200), ry * 0.8, 0, 0, Math.PI); c.stroke(); }
+      // The skin: starlight, brightest the moment it is struck.
+      const skin = c.createRadialGradient(d.x, d.y, 2, d.x, d.y, rx);
+      skin.addColorStop(0, `rgba(255,240,205,${0.55 + f * 0.45})`);
+      skin.addColorStop(1, `rgba(190,170,255,${0.25 + f * 0.3})`);
+      c.fillStyle = skin;
+      c.beginPath(); c.ellipse(d.x, d.y, rx, ry * (1 - f * 0.25), 0, 0, 6.2832); c.fill();
+      c.strokeStyle = GOLD;
+      c.lineWidth = 2.6;
+      c.beginPath(); c.ellipse(d.x, d.y, rx, ry, 0, 0, 6.2832); c.stroke();
+    });
+    // Rings of sound: gold while they can move her, pale while they cannot.
+    for (const w of e.waves) {
+      const d = drums[w.drum];
+      const u = clamp((w.r - d.r) / (PHYS.waveReach - d.r), 0, 1.3);
+      const a = Math.max(0, 1 - u * 0.85);
+      const col = e.flags.soundMoves ? GOLD : '#b8bdf5';
+      c.strokeStyle = col;
+      // A soft halo and a crisp edge, with a fainter echo just behind it.
+      c.globalAlpha = a * 0.28;
+      c.lineWidth = 14 * (1 - u * 0.5);
+      c.beginPath(); c.arc(d.x, d.y, w.r, 0, 6.2832); c.stroke();
+      c.globalAlpha = a * 0.95;
+      c.lineWidth = 3.4 * (1 - u * 0.5) + 0.8;
+      c.beginPath(); c.arc(d.x, d.y, w.r, 0, 6.2832); c.stroke();
+      if (w.r - 26 > d.r) {
+        c.globalAlpha = a * 0.4;
+        c.lineWidth = 1.6;
+        c.beginPath(); c.arc(d.x, d.y, w.r - 26, 0, 6.2832); c.stroke();
+      }
+    }
+    // The star's pattern, above the gate: one mark per beat, lit as it is played back.
+    const ec = L.echo, s = e.echo, g = L.gate;
+    if (ec && s && g && s.phase !== 'idle') {
+      const crown = L.platforms.find((q) => q.id === ec.platformId)!;
+      const n = ec.pattern.length, y = crown.y - 128;
+      for (let i = 0; i < n; i++) {
+        const x = g.x + (i - (n - 1) / 2) * 30;
+        const done = s.phase === 'done' || i < s.got;
+        const calling = s.phase === 'call' && s.t >= 0 && Math.floor(s.t / PHYS.beat) === i;
+        c.globalAlpha = done || calling ? 1 : 0.5;
+        c.fillStyle = done ? GOLD : calling ? '#ffe9b8' : 'rgba(10,8,34,0.9)';
+        c.strokeStyle = GOLD;
+        c.lineWidth = 1.6;
+        c.beginPath(); c.arc(x, y, done || calling ? 8 : 6, 0, 6.2832); c.fill(); c.stroke();
+      }
+    }
+    c.restore();
+  }
+
+  /** Paths of stars between the islands. The one the law names is gold and walkable; starlight breaks a path where it crosses. */
+  private drawPaths(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number, v: View): void {
+    c.save();
+    for (const q of L.paths!) {
+      const g = e.pathGlow[q.id] ?? 0;
+      const n = 30;
+      const pts = Array.from({ length: n + 1 }, (_, i) => pathPoint(q, i / n));
+      // The walkway itself, while the law holds it.
+      if (g > 0.02) {
+        c.globalAlpha = g * 0.9;
+        c.strokeStyle = GOLD;
+        c.lineWidth = 3;
+        c.lineCap = 'round';
+        c.shadowColor = 'rgba(255,214,140,0.9)';
+        c.shadowBlur = 12 * this.k * g;
+        let on = false;
+        c.beginPath();
+        for (const p of pts) {
+          if (inBeam(L, p)) { on = false; continue; }
+          if (on) c.lineTo(p.x, p.y); else c.moveTo(p.x, p.y);
+          on = true;
+        }
+        c.stroke();
+        c.shadowBlur = 0;
+      }
+      // A faint thread so every route reads as a route, even when the law names another.
+      c.globalAlpha = 0.16 * (1 - g);
+      c.strokeStyle = '#c8ccff';
+      c.lineWidth = 1.2;
+      c.setLineDash([2, 7]);
+      c.beginPath();
+      pts.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)));
+      c.stroke();
+      c.setLineDash([]);
+      // Its stars: faint when the law names another path, scattered where starlight eats it.
+      pts.forEach((p, i) => {
+        const tw = v.reducedMotion ? 0.8 : 0.6 + 0.4 * Math.sin(t * 2.1 + i * 1.7);
+        const lost = inBeam(L, p);
+        if (lost && i % 2) return;
+        const jx = lost && !v.reducedMotion ? Math.sin(t * 3 + i) * 4 : 0, jy = lost && !v.reducedMotion ? Math.cos(t * 2.4 + i * 2) * 5 : 0;
+        const lit = lost ? 0 : g;
+        c.globalAlpha = lost ? 0.25 * tw : 0.3 + 0.55 * tw * (0.45 + 0.55 * lit);
+        c.fillStyle = lit > 0.5 ? '#ffe9b8' : '#c8ccff';
+        c.beginPath(); c.arc(p.x + jx, p.y + jy, 1.9 + lit * 1.3, 0, 6.2832); c.fill();
+      });
+      // Its number, near both ends.
+      for (const u of [0.13, 0.87]) {
+        const p = pathPoint(q, u);
+        const bx = p.x, by = p.y - 30;
+        c.globalAlpha = 0.55 + 0.45 * g;
+        c.fillStyle = '#0b0926';
+        c.beginPath(); c.arc(bx, by, 15, 0, 6.2832); c.fill();
+        c.strokeStyle = g > 0.5 ? GOLD : 'rgba(200,204,255,0.7)';
+        c.lineWidth = 1.6;
+        c.stroke();
+        c.fillStyle = g > 0.5 ? '#ffe9b8' : '#d6d8ff';
+        c.font = '700 17px Cinzel, "Times New Roman", serif';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(String(q.n), bx, by + 1);
+      }
+    }
+    c.restore();
+  }
+
   private drawBridge(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number): void {
     const b = L.bridge!, s = e.bridge!;
     c.save();
@@ -715,6 +993,7 @@ export class SceneRenderer {
 
   private handStyle(h: HandView, e: Engine | null): { style: HandStyle; solid: boolean } {
     if (h.role === 'cover') return { style: HAND_STYLES.cover, solid: false };
+    if (h.role === 'sign') return { style: HAND_STYLES.sign, solid: false };
     if (h.role === 'idle' || !e) return { style: HAND_STYLES.idle, solid: false };
     const palm = e.palms[h.slot];
     const solid = !!palm && e.flags.palmSolid && e.palmInRange(palm);
@@ -787,6 +1066,7 @@ export class SceneRenderer {
       }
     }
     if (e) this.drawPalmMarks(c, e, t);
+    if (v.sign) this.drawSignRing(c, v.sign, t);
 
     // Astronaut.
     if (e) {
@@ -865,8 +1145,22 @@ export class SceneRenderer {
   }
 
   /** A faint open hand whose landing edge sits where a palm is wanted, and a dotted drop line to it. */
-  private drawGuide(c: CanvasRenderingContext2D, g: { x: number; y: number; side: 1 | -1 }, e: Engine | null, t: number, k: number, still: boolean): void {
+  private drawGuide(c: CanvasRenderingContext2D, g: { x: number; y: number; side: 1 | -1; sign?: boolean; drum?: boolean }, e: Engine | null, t: number, k: number, still: boolean): void {
     const size = 1.3;
+    if (g.drum) {
+      // A flat hand coming down on the drum, again and again.
+      const u = still ? 0.5 : (t * 0.9) % 1;
+      const y = g.y - 70 - (u < 0.75 ? 90 * (1 - u / 0.75) : 0);
+      this.hands.draw(c, offeredHand(g.x, y, g.side > 0 ? 1 : -1, 1.1), { ...HAND_STYLES.guide, rimWidth: 3, alpha: 0.6 * this.guideA }, k, t);
+      return;
+    }
+    if (g.sign) {
+      // A hand raised into the sky, its fingers opening and closing: count something.
+      const n = still ? 2 : [1, 2, 3, 5][Math.floor(t / 0.9) % 4];
+      const pulse = still ? 0.5 : 0.5 + 0.5 * Math.sin(t * 2.6);
+      this.hands.draw(c, signHand(g.x, g.y, n, g.side, size), { ...HAND_STYLES.guide, rimWidth: 3, alpha: (0.45 + 0.3 * pulse) * this.guideA }, k, t);
+      return;
+    }
     const at0 = uprightHand(0, 0, g.side, size);
     const edge0 = palmContour(at0);
     const mid = (edge0[0].x + edge0[edge0.length - 1].x) / 2;
@@ -893,6 +1187,33 @@ export class SceneRenderer {
       c.lineTo(g.x, g.y - 16);
       c.stroke();
     }
+    c.restore();
+  }
+
+  /** Above a raised hand: the number of fingers it shows, with a ring that closes as the sign is read. */
+  private drawSignRing(c: CanvasRenderingContext2D, s: NonNullable<View['sign']>, t: number): void {
+    const x = s.x, y = Math.max(34, s.y - 38);
+    const shown = s.n || s.read || 0;
+    if (!shown) return;
+    const done = s.n > 0 && s.k >= 1;
+    c.save();
+    c.fillStyle = 'rgba(6,5,26,0.82)';
+    c.beginPath(); c.arc(x, y, 22, 0, 6.2832); c.fill();
+    c.strokeStyle = 'rgba(200,204,255,0.35)';
+    c.lineWidth = 3;
+    c.beginPath(); c.arc(x, y, 22, 0, 6.2832); c.stroke();
+    if (s.n) {
+      c.strokeStyle = GOLD;
+      c.lineWidth = 3.4;
+      if (done) { c.shadowColor = 'rgba(255,214,140,0.9)'; c.shadowBlur = 12 * this.k * (0.7 + 0.3 * Math.sin(t * 6)); }
+      c.beginPath(); c.arc(x, y, 22, -Math.PI / 2, -Math.PI / 2 + 6.2832 * s.k); c.stroke();
+      c.shadowBlur = 0;
+    }
+    c.fillStyle = s.n ? '#ffe9b8' : 'rgba(214,216,255,0.6)';
+    c.font = '700 24px Cinzel, "Times New Roman", serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(String(shown), x, y + 1);
     c.restore();
   }
 

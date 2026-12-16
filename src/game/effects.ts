@@ -16,6 +16,10 @@ export interface WorldFlags {
   gateOpen: boolean;
   /** The portal may open. Latched by the engine after the first cover. */
   escape: boolean;
+  /** Which numbered path of stars is solid; 0 when no law counts. */
+  sign: number;
+  /** A drum's ring of sound throws the astronaut. */
+  soundMoves: boolean;
 }
 
 export interface EffectDef {
@@ -25,8 +29,11 @@ export interface EffectDef {
   covered: string;
   /** Whether the effect stays on after the first cover. */
   latches: boolean;
-  /** Called once per law per tick. `covered` is the Boolean keyed by the law's EclipseWord id. */
-  apply(flags: WorldFlags, covered: boolean): void;
+  /**
+   * Called once per law per tick. `covered` is the Boolean keyed by the law's EclipseWord id;
+   * `value` is the number that word currently reads, for laws a hand rewrites by counting.
+   */
+  apply(flags: WorldFlags, covered: boolean, value: number): void;
 }
 
 export const EFFECTS: Record<EffectId, EffectDef> = {
@@ -60,6 +67,18 @@ export const EFFECTS: Record<EffectId, EffectDef> = {
     covered: 'The gate opens, and stays open once the astronaut has crossed.',
     apply: (f, c) => { f.gateOpen = c; },
   },
+  follow_sign: {
+    id: 'follow_sign', title: 'Numbered path', latches: false,
+    uncovered: 'Only the path named in the law is solid.',
+    covered: 'Hold up fingers: the law names that path instead, and it becomes solid.',
+    apply: (f, _c, v) => { f.sign = v; },
+  },
+  sound_lifts: {
+    id: 'sound_lifts', title: 'Moving sound', latches: false,
+    uncovered: 'A drum rings out, and the astronaut only feels it.',
+    covered: 'A drum\'s ring of sound throws the astronaut away from the drum.',
+    apply: (f, c) => { f.soundMoves = c; },
+  },
   escape: {
     id: 'escape', title: 'Escape', latches: true,
     uncovered: 'No portal.',
@@ -69,12 +88,26 @@ export const EFFECTS: Record<EffectId, EffectDef> = {
 };
 
 export function baseFlags(): WorldFlags {
-  return { palmSolid: true, palmBouncy: false, pilotFloats: false, bridgeMoves: false, gateOpen: false, escape: false };
+  return { palmSolid: true, palmBouncy: false, pilotFloats: false, bridgeMoves: false, gateOpen: false, escape: false, sign: 0, soundMoves: false };
 }
 
-export function computeFlags(laws: LawSpec[], covered: Record<string, boolean>): WorldFlags {
+/** The signs a hand can make that a law can read. Four is left out: it depends on the thumb. */
+export const SIGNS = [1, 2, 3, 5] as const;
+const NUMERALS: Record<string, number> = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
+const NUMERAL_TEXT = ['', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE'];
+/** The number a numeral word stands for, or 0. */
+export const numeralValue = (text: string): number => NUMERALS[text.trim()] ?? 0;
+export const numeralText = (n: number): string => NUMERAL_TEXT[n] ?? '';
+
+/** Effects whose word is rewritten by a hand's sign rather than covered. */
+export const isSignEffect = (effect: string): boolean => effect === 'follow_sign';
+
+export function computeFlags(laws: LawSpec[], covered: Record<string, boolean>, signs: Record<string, number> = {}): WorldFlags {
   const f = baseFlags();
-  for (const law of laws) EFFECTS[law.effect].apply(f, covered[law.phrase.id] === true);
+  for (const law of laws) {
+    const id = law.phrase.id;
+    EFFECTS[law.effect].apply(f, covered[id] === true, signs[id] ?? numeralValue(law.phrase.text));
+  }
   return f;
 }
 
@@ -105,4 +138,10 @@ export const PHYS = {
   alightBand: 42,
   boardBand: 38,
   bellHalfWidth: 46,
+  /** A drum's ring of sound: how fast it spreads, how far it carries, and how hard it throws. */
+  waveSpeed: 760,
+  waveReach: 300,
+  waveKick: 700,
+  /** Ticks between the star's beats when it drums its pattern. */
+  beat: 36,
 } as const;

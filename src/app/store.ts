@@ -51,6 +51,8 @@ export interface Debug {
   hands: number;
   palms: number;
   trackFps: number;
+  /** The camera's real picture, one inference's cost, the typical hand size and how much reach is magnified. */
+  camera: string;
   misses: number;
 }
 
@@ -90,9 +92,15 @@ export interface UIState {
   /** Where the game is showing that a hand should go, or null. */
   coach: CoachCue | null;
   /** The line Pip is saying, shown in a bubble above her. `n` changes with every line. */
-  dialogue: { n: number; id: string; text: string; seconds: number } | null;
+  dialogue: { n: number; id: string; text: string; seconds: number; words: { text: string; at: number }[] } | null;
   /** The latest lines for the screen-reader log, oldest first. */
   announce: { n: number; text: string }[];
+  /** The stars this rescue earned, shown with the "Onward" choice. Campaign chambers only. */
+  rating: { stars: number; noFalls: boolean; quick: boolean; seconds: number; par: number; best: number; improved: boolean } | null;
+  /** The sky map is open. */
+  map: boolean;
+  /** With the camera on: the player's hands look too small (too far) or too big (too close) for precise tracking. */
+  distanceHint: 'closer' | 'back' | null;
 }
 
 export class Store<T> {

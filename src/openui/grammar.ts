@@ -10,6 +10,8 @@ export const GOAL_TEXT: Record<GoalType, string> = {
   reach_shelf: 'Reach the high shelf.',
   cross_bridge: 'Cross to the far ledge.',
   pass_gate: 'Pass through the gate.',
+  reach_island: 'Guide the astronaut to the far island.',
+  answer_star: 'Climb to the star and answer its drum.',
   escape: 'Leave this world.',
 };
 
@@ -40,6 +42,18 @@ export const GRAMMAR: Record<EffectId, GrammarGroup[]> = {
     prefixes: ['THE GATE OPENS ', 'THIS GATE OPENS ', 'THE GATE PARTS ', 'THE GATE YIELDS '],
     phrases: ['ONLY FOR STARS', 'ONLY FOR LIGHT', 'ONLY FOR STARLIGHT', 'FOR STARS ALONE'],
     suffixes: ['.'],
+  }],
+  // Authored only, for now. The phrase is a numeral the player rewrites by holding up fingers.
+  follow_sign: [{
+    prefixes: ['ONLY PATH ', 'ONLY TRAIL ', 'ONLY ROAD '],
+    phrases: ['ONE', 'TWO', 'THREE', 'FIVE'],
+    suffixes: [' IS SOLID.', ' HOLDS.', ' IS REAL.'],
+  }],
+  // Authored only, for now. Covering the phrase lets a drum's sound throw the astronaut.
+  sound_lifts: [{
+    prefixes: ['SOUND ', 'MUSIC ', 'THE DRUM '],
+    phrases: ['NEVER', 'NO LONGER'],
+    suffixes: [' MOVES YOU.', ' LIFTS YOU.', ' CARRIES YOU.'],
   }],
   // Authored only. The one deliberate exception to "covering deletes".
   escape: [{

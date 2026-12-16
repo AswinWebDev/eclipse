@@ -5,6 +5,7 @@ import type { UIState } from '../app/store.ts';
 import { CONSTELLATIONS, type Constellation } from '../game/types.ts';
 import { EFFECTS } from '../game/effects.ts';
 import { CHAMBERS } from '../openui/fixtures.ts';
+import { REGIONS, chambersIn, regionOf } from '../game/regions.ts';
 import { SkyContext, eclipseLibrary } from '../openui/library.tsx';
 import { Icon } from './icons.tsx';
 import { Inspector } from './Inspector.tsx';
@@ -98,6 +99,7 @@ function Hud({ s }: { s: UIState }): ReactNode {
         <button className="hud-btn wide" onClick={() => game.openPicker()} title="Another sky"><Icon name="spark" /><span>Another sky</span></button>
       ) : null}
       <button className="hud-btn" onClick={() => game.restart()} title="Restart this chamber (R)" aria-label="Restart"><Icon name="restart" /></button>
+      <button className="hud-btn" aria-pressed={s.map} onClick={() => game.toggleMap()} title="Sky map (K)" aria-label="Sky map"><Icon name="map" /></button>
       {hands ? (
         <button className="hud-btn" onClick={() => game.cameraOff()} title="Turn the camera off and use the pointer" aria-label="Camera off"><Icon name="cameraOff" /></button>
       ) : (
@@ -120,9 +122,17 @@ function Caption({ s }: { s: UIState }): ReactNode {
   if (!p || s.screen !== 'play') return null;
   const law = p.scene.laws[0];
   const hands = s.inputMode === 'hands';
-  const tip = hands
-    ? (s.oneHand ? 'Hold a hand on the gold words to lock them. Catch with the same hand.' : 'Cover the gold words with one hand. Catch with the other.')
-    : 'Click the gold words, or press Space. Move to place your palm. Arrow keys work too.';
+  const counting = p.scene.laws.some((l) => l.effect === 'follow_sign');
+  const drumming = p.scene.laws.some((l) => l.effect === 'sound_lifts');
+  const tip = drumming
+    ? (hands
+      ? (s.oneHand ? `Hold a hand on ${law.phrase.text} to lock it, then slap a drum with a flat hand.` : `Cover ${law.phrase.text} with one hand. Slap a drum with the other, palm flat.`)
+      : `Click ${law.phrase.text}, then click a drum (or press A, S, D).`)
+    : counting
+    ? (hands ? 'Raise a hand and hold up fingers: 1, 2, 3 or 5. Pip takes the path with that number.' : 'Click the number, or press 1, 2, 3 or 5. Pip takes the path with that number.')
+    : hands
+      ? (s.oneHand ? 'Hold a hand on the gold words to lock them. Catch with the same hand.' : 'Cover the gold words with one hand. Catch with the other.')
+      : 'Click the gold words, or press Space. Move to place your palm. Arrow keys work too.';
   return (
     <div className="caption">
       <span className="chamber-no">{p.chamber >= 0 ? ROMAN[p.chamber] : '✦'}</span>
@@ -139,8 +149,17 @@ function Interlude({ s }: { s: UIState }): ReactNode {
   if (!s.interlude || !p || s.picker || s.screen !== 'play') return null;
   const generated = p.chamber < 0;
   const last = p.chamber === CHAMBERS.length - 1;
+  const r = s.rating;
   return (
     <div className="interlude" role="group" aria-label="What next">
+      {r ? (
+        <div className="stars" aria-label={`${r.stars} of 3 stars`}>
+          {[['Rescued', true], ['No falls', r.noFalls], [`Under ${r.par} s`, r.quick]].map(([label, on]) => (
+            <span key={String(label)} className="star-item" data-on={on ? 'yes' : 'no'}><Icon name="star" />{label}</span>
+          ))}
+          {r.improved && r.best > 0 ? <span className="star-best">New best</span> : <span className="star-best">Best {'★'.repeat(r.best)}</span>}
+        </div>
+      ) : null}
       <button className="world-btn primary" data-dwell onClick={() => game.onward()}>
         <span className="ring" style={{ ['--left' as string]: String(s.interlude.auto / 12) }} />
         {generated ? 'Back to the journey' : last ? 'Finish' : 'Onward'}
@@ -232,10 +251,13 @@ function Candidate({ s }: { s: UIState }): ReactNode {
 function ChapterCard({ s }: { s: UIState }): ReactNode {
   const p = s.program;
   if (!p || s.screen !== 'play' || s.reveal === null || p.chamber < 0) return null;
+  const region = regionOf(CHAMBERS[p.chamber]?.id ?? null, 'arch');
   return (
     <div className="chapter" key={s.loadNo} aria-hidden="true">
+      <span className="chapter-region">{region.name}</span>
       <span className="chapter-no">{ROMAN[p.chamber] ?? ''}</span>
       <span className="chapter-name">{p.title}</span>
+      <span className="chapter-lore">{region.lore}</span>
     </div>
   );
 }
@@ -255,9 +277,14 @@ function Speech({ s }: { s: UIState }): ReactNode {
   const d = s.dialogue;
   if (!d || s.screen === 'title' || s.picker) return null;
   return (
-    <div className="speech" key={d.n} style={{ ['--read' as string]: `${Math.max(0.8, d.seconds * 0.75)}s` }} aria-hidden="true">
+    <div className="speech" key={d.n} aria-hidden="true">
       <span className="speech-name">Pip</span>
-      <span className="speech-text">{d.text}</span>
+      {/* Every word takes its place at once, so the bubble never grows or reflows; each one lights as she says it. */}
+      <span className="speech-text">
+        {d.words.map((w, i) => (
+          <span key={i} className="w" style={{ ['--at' as string]: `${w.at.toFixed(2)}s` }}>{w.text}{i < d.words.length - 1 ? ' ' : ''}</span>
+        ))}
+      </span>
     </div>
   );
 }
@@ -266,7 +293,18 @@ function Speech({ s }: { s: UIState }): ReactNode {
 function Coach({ s }: { s: UIState }): ReactNode {
   const c = s.coach;
   if (!c || s.screen !== 'play' || s.picker || s.tracking.lost || s.tracking.countdown > 0) return null;
-  return <p className="coach" style={{ left: Math.min(1330, Math.max(270, c.x)), top: c.y - 236 }}>{c.text}</p>;
+  // Above a guide palm; below a raised guide hand, whose fingers reach to the top of the sky.
+  return <p className="coach" style={{ left: Math.min(1330, Math.max(270, c.x)), top: c.sign ? c.y + 122 : c.y - 236 }}>{c.text}</p>;
+}
+
+/** Advice when the hands look too far from the camera, or too close to it, for precise tracking. */
+function Distance({ s }: { s: UIState }): ReactNode {
+  if (!s.distanceHint || s.screen !== 'play' || s.inputMode !== 'hands' || s.tracking.lost || s.interlude || s.map) return null;
+  return (
+    <p className="distance-hint" role="status">
+      {s.distanceHint === 'closer' ? 'Your hands look far away. Move a little closer to the camera.' : 'Your hands are very close to the camera. Move back a little.'}
+    </p>
+  );
 }
 
 function Tracking({ s }: { s: UIState }): ReactNode {
@@ -274,6 +312,46 @@ function Tracking({ s }: { s: UIState }): ReactNode {
   if (s.tracking.countdown > 0) return <div className="tracking"><span className="count">{s.tracking.countdown}</span></div>;
   if (!s.tracking.lost) return null;
   return <div className="tracking"><p>Show a hand to continue</p><span className="sub">The world is paused. Nothing is lost.</span></div>;
+}
+
+/** Every chamber, grouped by region, with the best stars earned on this machine. Any chamber can be played again. */
+function SkyMap({ s }: { s: UIState }): ReactNode {
+  if (!s.map || (s.screen !== 'play' && s.screen !== 'credits')) return null;
+  const max = (CHAMBERS.length - 1) * 3;
+  const total = game.progress.total();
+  return (
+    <div className="skymap" role="dialog" aria-label="Sky map">
+      <div className="skymap-head">
+        <h2>The sky so far</h2>
+        <p className="skymap-total"><Icon name="star" /> {total} of {max}</p>
+        <button className="world-btn ghost" data-dwell onClick={() => game.toggleMap(false)}>Close</button>
+      </div>
+      <ol className="regions">
+        {REGIONS.map((region) => (
+          <li key={region.id} className="region" style={{ ['--sky' as string]: region.sky[1], ['--haze' as string]: region.haze[0] }}>
+            <h3>{region.name}</h3>
+            <p className="region-lore">{region.lore}</p>
+            <div className="region-chambers">
+              {chambersIn(region.id).map((id) => {
+                const i = CHAMBERS.findIndex((c) => c.id === id);
+                if (i < 0) return null;
+                const best = game.progress.best(id);
+                const here = s.program?.chamber === i;
+                return (
+                  <button key={id} className="map-node" data-dwell data-here={here ? 'yes' : 'no'} data-solved={best || s.solved.includes(id) ? 'yes' : 'no'}
+                    onClick={() => game.goChamber(i)} aria-label={`${ROMAN[i]}, ${CHAMBERS[i].title}${best ? `, ${best.stars} of 3 stars` : ''}`}>
+                    <span className="node-no">{ROMAN[i]}</span>
+                    <span className="node-title">{CHAMBERS[i].title}</span>
+                    {CHAMBERS[i].finale ? null : <span className="node-stars" aria-hidden="true">{[0, 1, 2].map((k) => <span key={k} data-on={best && best.stars > k ? 'yes' : 'no'}>★</span>)}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
 }
 
 function Credits({ s }: { s: UIState }): ReactNode {
@@ -286,6 +364,7 @@ function Credits({ s }: { s: UIState }): ReactNode {
       <div className="credits-actions">
         <button className="world-btn" data-dwell onClick={() => game.goChamber(0)}>Play again</button>
         <button className="world-btn" data-dwell onClick={() => { game.goChamber(CHAMBERS.length - 1); }}>The ending again</button>
+        <button className="world-btn" data-dwell onClick={() => game.toggleMap(true)}><Icon name="map" /> Sky map</button>
       </div>
     </div>
   );
@@ -323,7 +402,9 @@ export function App(): ReactNode {
             <IntroUI s={s} />
             <ChapterCard s={s} />
             <Tracking s={s} />
+            <Distance s={s} />
             <Credits s={s} />
+            <SkyMap s={s} />
           </div>
           {s.screen === 'title' ? <Title s={s} /> : null}
           <Hud s={s} />

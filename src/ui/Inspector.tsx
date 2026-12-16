@@ -53,6 +53,7 @@ export function Inspector({ s, game }: { s: UIState; game: Game }): ReactNode {
                   <ul>
                     <li><b>EclipseWord</b> <code>{law.phrase.id}</code> “{law.phrase.text}”{law.phrase.replacement ? ` → “${law.phrase.replacement}”` : ''}
                       {(() => {
+                        if (law.effect === 'follow_sign') return <span className="ok"> rewritten by a sign: path {String(d.flags?.sign ?? '')}</span>;
                         const t = snap.targets.find((q) => q.id === law.phrase.id);
                         return t ? <span className="ok"> target {t.w}×{t.h} at {t.x},{t.y}</span> : <span className="bad"> no target measured</span>;
                       })()}
@@ -80,6 +81,7 @@ export function Inspector({ s, game }: { s: UIState; game: Game }): ReactNode {
           <dt>rules on</dt><dd>{flags.join(', ') || 'none'}</dd>
           <dt>astronaut</dt><dd>{d.pilot} · {d.misses} missed</dd>
           <dt>input</dt><dd>{s.inputMode ?? 'none'} · {d.hands} hand(s), {d.palms} palm(s){s.inputMode === 'hands' ? ` · tracking ${d.trackFps} fps` : ''}</dd>
+          {d.camera ? <><dt>camera</dt><dd>{d.camera}</dd></> : null}
           <dt>camera</dt><dd>{s.camera}</dd>
         </dl>
       </section>

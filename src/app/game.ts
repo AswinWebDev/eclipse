@@ -6,9 +6,13 @@ import { makeBot, type Bot } from '../game/bots.ts';
 import { CoverTracker, type CoverHand, type CoverTarget } from '../game/cover.ts';
 import { Engine } from '../game/engine.ts';
 import { getLayout, type LayoutDef } from '../game/layouts.ts';
+import { SIGNS, isSignEffect, numeralText, numeralValue } from '../game/effects.ts';
+import { regionOf } from '../game/regions.ts';
+import { Progress, parSeconds, rate } from './progress.ts';
 import { DT, W, H, clamp, hashString, rng, type Constellation, type EngineEvent, type PalmInput, type Pt } from '../game/types.ts';
 import { CameraHands, HandRegistry } from '../input/camera.ts';
-import { handContains, offeredHand, palmCenter, palmContour, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import { handContains, offeredHand, palmCenter, palmContour, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import { SIGN, SignReader, StrikeReader } from '../input/gestures.ts';
 import { PointerInput } from '../input/pointer.ts';
 import { CHAMBERS, REPLAYS } from '../openui/fixtures.ts';
 import { validateProgram, type AcceptedProgram, type ProgramResult } from '../openui/validate.ts';
@@ -16,6 +20,7 @@ import { eventLine, sceneLine } from './announce.ts';
 import { coachCue, looksOneHanded, sameCue, type CoachCue } from './coach.ts';
 import { StoryDirector } from '../story/director.ts';
 import { LINE, subtitle } from '../story/script.ts';
+import { wordTimes } from '../story/pace.ts';
 import { SceneRenderer, type HandView, type View } from '../render/scene.ts';
 import { INTRO, pipAt } from '../render/intro.ts';
 import { fetchStatus, streamSky } from './generate.ts';
@@ -30,12 +35,19 @@ export interface LawRuntime {
   subscribe(id: string, cb: () => void): () => void;
   isCovered(id: string): boolean;
   toggle(id: string): void;
+  /** For a word a hand rewrites by counting: the numeral it reads now. Null for a word that is covered instead. */
+  signText(id: string): string | null;
 }
 
 interface Hand { id: number; lm: Landmarks }
 interface Elements { stage: HTMLElement; bg: HTMLCanvasElement; fg: HTMLCanvasElement; world: HTMLElement; ui: HTMLElement }
 
 const LAST_SKY_KEY = 'eclipse.lastSky';
+
+/** localStorage, or null where the browser refuses it. */
+function safeStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+  try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
+}
 const params = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
 
 export class Game {
@@ -91,7 +103,7 @@ export class Game {
    */
   handSize = clamp(Number(params.get('hand') ?? 1) || 1, 0.5, 3);
   private simRegistry = new HandRegistry();
-  private simRandom = rng(20261215);
+  private simRandom = rng(Number(params.get('simseed')) || 20261215);
   private simNow = 0;
   private simDrop: number[] = [0, 0];
   /** Development: ?inject=<fault> sends requests to the server even without a provider. */
@@ -104,6 +116,16 @@ export class Game {
   private resumeChamber = 1;
   private chambers: AcceptedProgram[] = [];
   private dwell = new Map<Element, number>();
+  /** Signs shown to the current world, keyed by the word they rewrite. */
+  private signs: Record<string, number> = {};
+  private signReader = new SignReader();
+  /** Best stars per chamber, on this machine only. Unattended runs keep theirs in memory. */
+  readonly progress = new Progress(params.has('auto') || params.has('sim') ? null : safeStorage());
+  private strikeReader = new StrikeReader();
+  /** Drums struck since the last tick, from any input. */
+  private pendingStrikes: number[] = [];
+  /** The synthetic players' slap: which drum, and how far through the movement. */
+  private simStrike: { drum: number; t: number } | null = null;
   /** Characters of the current program streamed into the Renderer so far, or null when it is all in. */
   private revealN: number | null = null;
   /** Chambers whose program has already been streamed this session; they appear at once after that. */
@@ -126,8 +148,9 @@ export class Game {
       screen: 'title', inputMode: null, camera: 'off', cameraMessage: '', program: null, interlude: null, picker: false,
       gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, sound: !params.has('mute'), music: !params.has('nomusic'), reducedMotion: reduced, flip: params.has('flip'),
       inspector: params.has('inspect'), oneHand: false, solved: [], live: null,
-      debug: { tick: 0, frame: 0, fps: 60, pilot: '', flags: null, covered: {}, activeTarget: null, hands: 0, palms: 0, trackFps: 0, misses: 0 },
+      debug: { tick: 0, frame: 0, fps: 60, pilot: '', flags: null, covered: {}, activeTarget: null, hands: 0, palms: 0, trackFps: 0, camera: '', misses: 0 },
       openui: {}, notice: null, hintSeen: false, loadNo: 0, suggestOneHand: false, coach: null, reveal: null, dialogue: null, announce: [],
+      rating: null, map: false, distanceHint: null,
     });
     this.camera = new CameraHands(() => this.store.set({ camera: this.camera.state, cameraMessage: this.camera.message }));
     const make = (preview: boolean): LawRuntime => ({
@@ -142,6 +165,11 @@ export class Game {
       },
       isCovered: (id) => !preview && this.coveredCache[id] === true,
       toggle: (id) => { if (!preview) this.toggleWord(id); },
+      signText: (id) => {
+        const law = this.store.get().program?.scene.laws.find((l) => l.phrase.id === id && isSignEffect(l.effect));
+        if (!law) return null;
+        return numeralText(preview ? numeralValue(law.phrase.text) : this.signs[id] ?? numeralValue(law.phrase.text));
+      },
     });
     this.runtime = make(false);
     this.previewRuntime = make(true);
@@ -169,6 +197,7 @@ export class Game {
     document.addEventListener('visibilitychange', this.onVisibility);
     window.addEventListener('pagehide', this.onLeave);
     window.addEventListener('keydown', this.onKey);
+    els.stage.addEventListener('pointerdown', this.onStagePointer);
     // Unattended modes: ?auto plays through the pointer path, ?sim through the hand-tracking path.
     if (params.has('auto')) this.auto = { bot: null, style: 'pointer' };
     else if (params.has('sim')) this.auto = { bot: null, style: params.get('sim') === 'one' ? 'onehand' : 'hands' };
@@ -187,6 +216,22 @@ export class Game {
     document.removeEventListener('visibilitychange', this.onVisibility);
     window.removeEventListener('pagehide', this.onLeave);
     window.removeEventListener('keydown', this.onKey);
+    this.els?.stage.removeEventListener('pointerdown', this.onStagePointer);
+  }
+
+  /** With the pointer, a click on a drum strikes it. */
+  private onStagePointer = (ev: PointerEvent): void => {
+    const drums = this.engine?.layout.drums;
+    if (!drums || this.store.get().inputMode !== 'pointer') return;
+    const p = this.toWorld(ev.clientX, ev.clientY);
+    const k = drums.findIndex((d) => Math.hypot(p.x - d.x, p.y - d.y) <= d.r + 34);
+    if (k >= 0) this.strike(k);
+  };
+
+  /** Strike a drum. The engine hears it on the next tick. */
+  strike(k: number): void {
+    if (this.store.get().screen !== 'play' || this.wipe.phase !== 'none') return;
+    this.pendingStrikes.push(k);
   }
 
   private startChamber(): number {
@@ -210,7 +255,18 @@ export class Game {
     else if (ev.key === 'm' || ev.key === 'M') this.setSound(!this.store.get().sound);
     else if (ev.key === 'b' || ev.key === 'B') this.setMusic(!this.store.get().music);
     else if (ev.key === 'l' || ev.key === 'L') this.store.set((s) => ({ oneHand: !s.oneHand, suggestOneHand: false }));
-    else if ((ev.key === ' ' || /^[1-9]$/.test(ev.key)) && (ev.target === document.body || ev.target === this.els?.stage)) {
+    else if (ev.key === 'k' || ev.key === 'K') this.toggleMap();
+    else if (ev.key === 'Escape' && this.store.get().map) this.toggleMap(false);
+    else if (/^[asdASD]$/.test(ev.key) && this.engine?.layout.drums && this.store.get().screen === 'play') {
+      // A, S and D are the drums from left to right on the screen, whichever way the board faces.
+      const drums = this.engine.layout.drums;
+      const order = drums.map((d, k) => ({ x: d.x, k })).sort((a, b) => a.x - b.x);
+      const pick = order['asd'.indexOf(ev.key.toLowerCase())];
+      if (pick) { ev.preventDefault(); this.strike(pick.k); }
+    } else if (/^[1-5]$/.test(ev.key) && this.signWords().length && (ev.target === document.body || ev.target === this.els?.stage || (ev.target as HTMLElement | null)?.dataset?.word)) {
+      // Where a law counts, the number keys are the signs: 4 reads as an open hand, like a real one.
+      if (this.store.get().screen === 'play') { ev.preventDefault(); this.setSign(Number(ev.key) === 4 ? 5 : Number(ev.key)); }
+    } else if ((ev.key === ' ' || /^[1-9]$/.test(ev.key)) && (ev.target === document.body || ev.target === this.els?.stage)) {
       // Space with nothing focused toggles the first word; 1, 2 toggle the first or second.
       const n = ev.key === ' ' ? 0 : Number(ev.key) - 1;
       const id = this.store.get().program?.ids.words[n];
@@ -331,7 +387,15 @@ export class Game {
 
   goChamber(i: number): void {
     if (this.store.get().screen === 'title') return;
+    this.store.set({ map: false });
     this.transition(() => { this.credits = 0; this.store.set({ screen: 'play' }); this.showChamber(i, false); });
+  }
+
+  /** The sky map: every chamber, its region and its best stars. */
+  toggleMap(open = !this.store.get().map): void {
+    if (this.store.get().screen === 'title' || this.store.get().screen === 'intro') return;
+    this.audio.play('tick');
+    this.store.set({ map: open, picker: false });
   }
 
   onward(): void {
@@ -353,8 +417,36 @@ export class Game {
 
   toggleWord(id: string): void {
     if (this.store.get().screen !== 'play' || this.wipe.phase !== 'none') return;
+    if (this.signWords().includes(id)) {
+      // Clicking a numeral steps through the signs: one, two, three, five.
+      const now = this.engine?.flags.sign ?? 1;
+      const i = SIGNS.indexOf(now as (typeof SIGNS)[number]);
+      this.setSign(SIGNS[(i + 1) % SIGNS.length]);
+      return;
+    }
     this.cover.toggle(id);
     this.audio.play('lock');
+  }
+
+  /**
+   * A hand that is speaking, not holding: raised into the sky where a law counts,
+   * or any free hand where there are drums to strike.
+   */
+  private isGesturing(h: Hand): boolean {
+    if (this.store.get().inputMode !== 'hands') return false;
+    if (this.engine?.layout.drums) return true;
+    return this.signWords().length > 0 && palmCenter(h.lm).y < SIGN.skyY;
+  }
+
+  /** The words in the current world that a hand rewrites by counting. */
+  private signWords(): string[] {
+    return this.store.get().program?.scene.laws.filter((l) => isSignEffect(l.effect)).map((l) => l.phrase.id) ?? [];
+  }
+
+  /** Show a sign to every counting word. The engine reads it on the next tick. */
+  setSign(n: number): void {
+    if (this.store.get().screen !== 'play' || this.wipe.phase !== 'none') return;
+    for (const id of this.signWords()) if (this.signs[id] !== n) this.signs[id] = n;
   }
 
   /** The inspector's "apply": the edited program goes through the full gate. */
@@ -477,6 +569,11 @@ export class Game {
     for (const id of Object.keys(this.coveredCache)) this.notifyWord(id, false);
     this.coveredCache = {};
     this.lockedCache = {};
+    this.signs = {};
+    this.signReader.reset();
+    this.strikeReader.reset();
+    this.pendingStrikes = [];
+    this.simStrike = null;
     this.slots.clear();
     this.hint = -1;
     this.hintQueued = false;
@@ -505,6 +602,7 @@ export class Game {
     this.store.set({
       program: { ...acc, seed, ...info, source: acc.source, scene: acc.scene, tree: acc.tree, ids: acc.ids, sceneId: acc.sceneId, solveTicks: acc.solveTicks },
       interlude: null, gen: IDLE_GEN, tracking: { lost: false, countdown: 0 }, loadNo: st.loadNo + 1, coach: null, reveal: this.revealN, dialogue: null,
+      rating: null, map: false,
     });
     if (this.store.get().screen === 'play') this.say(sceneLine(info.title, acc.scene));
   }
@@ -644,7 +742,9 @@ export class Game {
     const words = e.scene.laws.map((l) => l.phrase.id);
     if (a.style === 'pointer') {
       if (palmAt && this.pointer) { this.pointer.place(palmAt.x, palmAt.y); out.push({ id: 0, lm: this.pointer.hand() }); }
-      if (!e.escapeLatched) for (const id of words) if (this.cover.get(id).covered !== (f.covered[id] === true)) this.cover.toggle(id);
+      if (!e.escapeLatched) for (const id of words) if (f.covered[id] != null && this.cover.get(id).covered !== (f.covered[id] === true)) this.cover.toggle(id);
+      for (const n of Object.values(f.signs ?? {})) this.setSign(n);
+      for (const k of f.strikes ?? []) this.strike(k);
       return out;
     }
     // The word a hand should be on: in one-hand play, the first whose lock is not yet what is wanted;
@@ -664,14 +764,30 @@ export class Game {
       const r = this.rectOf(el!);
       out.push({ id, lm: uprightHand(r.x + r.w / 2, r.y + r.h / 2 + 30 * size, side, size) });
     };
+    // A slap on a drum: hover high above it, come down hard, stop just above the skin.
+    const drums = e.layout.drums;
+    if (drums && !this.simStrike && f.strikes?.length && !(a.style === 'onehand' && el && wordId)) this.simStrike = { drum: f.strikes[0], t: 0 };
+    let slap: Landmarks | null = null;
+    if (drums && this.simStrike) {
+      const d = drums[this.simStrike.drum], t = this.simStrike.t++;
+      const rest = d.y - 60 * size, lift = 190 * size;
+      const y = t < 12 ? rest - lift : t < 18 ? rest - lift * (1 - (t - 11) / 6) : rest;
+      slap = offeredHand(d.x, y, e.layout.dir === 1 ? -1 : 1, size);
+      if (t > 32) this.simStrike = null;
+    }
     if (a.style === 'onehand') {
       // One hand does both jobs: dwell on the word until it locks, then go and catch.
       if (el && wordId && !e.escapeLatched) overWord(1, 1);
+      else if (slap) out.push({ id: 1, lm: slap });
       else if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
     } else {
+      if (slap) out.push({ id: 1, lm: slap });
       if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
       if (want && el) overWord(2, -1);
     }
+    // A sign is a hand raised into the sky, its fingers counted by the same reader a camera hand goes through.
+    const sign = Object.values(f.signs ?? {})[0];
+    if (sign) out.push({ id: 3, lm: signHand(W - 300, 300, sign, -1, size) });
     this.lastAutoHands = this.noise > 0 ? this.throughTracker(out) : out;
     return this.lastAutoHands;
   }
@@ -692,7 +808,8 @@ export class Game {
       const ox = (r() - 0.5) * n * 1.5, oy = (r() - 0.5) * n * 1.5;
       dets.push(h.lm.map((p) => ({ x: p.x + ox + (r() - 0.5) * n, y: p.y + oy + (r() - 0.5) * n })));
     });
-    return this.simRegistry.update(dets, this.simNow).map((h) => ({ id: h.id, lm: h.lm }));
+    this.simRegistry.update(dets, this.simNow);
+    return this.simRegistry.view(this.simNow).map((h) => ({ id: h.id, lm: h.lm }));
   }
 
   private rectOf(el: HTMLElement): { x: number; y: number; w: number; h: number } {
@@ -703,7 +820,9 @@ export class Game {
   private measureTargets(): CoverTarget[] {
     const out: CoverTarget[] = [];
     const current = this.store.get().program?.ids.words ?? [];
-    for (const [id, el] of this.targets) if (el.isConnected && current.includes(id)) out.push({ id, rect: this.rectOf(el) });
+    // A counting word is rewritten by a sign, never covered.
+    const signs = this.signWords();
+    for (const [id, el] of this.targets) if (el.isConnected && current.includes(id) && !signs.includes(id)) out.push({ id, rect: this.rectOf(el) });
     return out;
   }
 
@@ -713,10 +832,17 @@ export class Game {
     const hands = this.sampleHands(st);
     this.hands = hands;
     if (st.inputMode === 'hands' && st.screen !== 'title') this.updateDwell(hands);
-    const blocked = st.screen === 'title' || st.screen === 'intro' || !e || this.wipe.phase !== 'none' || st.picker || this.revealN !== null;
+    // Advice on distance, only from a real camera.
+    const hint = st.inputMode === 'hands' && !this.auto && this.camera.state === 'on' && st.screen === 'play' ? this.camera.distance.hint : null;
+    if (hint !== st.distanceHint) {
+      this.store.set({ distanceHint: hint });
+      if (hint) this.say(hint === 'closer' ? 'Your hands look far away. Move a little closer to the camera.' : 'Your hands are very close to the camera. Move back a little.');
+    }
+    const blocked = st.screen === 'title' || st.screen === 'intro' || !e || this.wipe.phase !== 'none' || st.picker || st.map || this.revealN !== null;
     if (blocked) {
       // The title keeps the astronaut adrift; nothing else moves.
       if (e && st.screen === 'title') e.step({ palms: [], covered: {} });
+      this.pendingStrikes = [];
       this.updateCoach(null);
       return;
     }
@@ -741,11 +867,22 @@ export class Game {
     for (const id of [...this.slots.keys()]) if (!live.has(id)) this.slots.delete(id);
     const palms: PalmInput[] = [];
     for (const h of hands) {
-      if (this.busy.has(h.id)) continue;
+      if (this.busy.has(h.id) || this.isGesturing(h)) continue;
       const slot = this.slotFor(h.id, e);
       if (slot >= 0) palms.push({ slot, pts: palmContour(h.lm) });
     }
-    const events = e.step({ palms, covered: this.cover.covered() });
+    // A raised hand's fingers are a sign, wherever a law counts.
+    if (st.inputMode === 'hands' && this.signWords().length) {
+      const v = this.signReader.update(hands);
+      if (v) this.setSign(v);
+    }
+    // A free hand that comes down hard on a drum strikes it.
+    if (st.inputMode === 'hands' && e.layout.drums) {
+      this.pendingStrikes.push(...this.strikeReader.update(hands.filter((h) => !this.busy.has(h.id)), e.layout.drums, DT));
+    }
+    const strikes = this.pendingStrikes;
+    this.pendingStrikes = [];
+    const events = e.step({ palms, covered: this.cover.covered(), signs: this.signs, strikes });
     if (events.length) this.onEvents(events, e);
     this.updateCoach(e);
 
@@ -759,7 +896,10 @@ export class Game {
   private updateCoach(e: Engine | null): void {
     const st = this.store.get();
     let cue: CoachCue | null = null;
-    if (e && st.inputMode === 'hands' && st.screen === 'play' && !st.interlude) {
+    if (e && st.screen === 'play' && !st.interlude && st.inputMode === 'pointer') {
+      // A pointer is a palm from the first move; it only ever needs telling how to sign.
+      cue = coachCue(e, { holding: false, oneHand: false, locked: false, pointer: true });
+    } else if (e && st.inputMode === 'hands' && st.screen === 'play' && !st.interlude) {
       const wordId = e.scene.laws[0]?.phrase.id;
       const s = { holding: this.busy.size > 0, oneHand: st.oneHand, locked: wordId ? this.cover.get(wordId).locked : false, maxHands: this.maxHands };
       cue = coachCue(e, s);
@@ -768,7 +908,7 @@ export class Game {
     }
     if (sameCue(cue, st.coach)) return;
     this.store.set({ coach: cue });
-    if (cue) this.say(`${cue.text}: ${cue.y < 450 ? 'beside' : 'below'} the astronaut.`);
+    if (cue) this.say(cue.sign ? `${cue.text}.` : `${cue.text}: ${cue.y < 450 ? 'beside' : 'below'} the astronaut.`);
   }
 
   /** Lets the story director speak, and clears a finished line. Runs in game time, so it also runs under `advance`. */
@@ -801,10 +941,13 @@ export class Game {
     const text = subtitle(line);
     // Long enough to read even with the sound off.
     const seconds = Math.max(this.audio.voiceLength(id) ?? 0, 1.4 + text.length * 0.055);
+    // Each word appears as she says it; with no voice to follow, at a reading pace.
+    const timing = this.audio.voiceTiming(id);
+    const words = wordTimes(text, seconds, timing?.aligned, timing?.offset ?? 0);
     this.audio.speak(id);
     this.dialogueEnd = this.t + seconds + 0.9;
     this.story.hold(this.t + seconds + 0.5);
-    this.store.set({ dialogue: { n: ++this.dialogueN, id, text, seconds } });
+    this.store.set({ dialogue: { n: ++this.dialogueN, id, text, seconds, words } });
     this.say(`Pip: ${text}`);
   }
 
@@ -834,7 +977,8 @@ export class Game {
     const carrierGone = e.pilot.mode === 'palm' && ![...this.slots.entries()].some(([id, slot]) => slot === e.pilot.slot && hands.some((h) => h.id === id));
     // Only freeze when it matters: the astronaut is falling, being carried, or waiting to let go.
     // A chamber that needs no palm (a bridge to stop, a gate to hold) plays on with no hand in view.
-    const atRisk = e.pilot.mode === 'air' || e.pilot.mode === 'palm' || e.pilot.mode === 'step' || e.pilot.mode === 'drift';
+    // Where no palm can hold (the crossroads, the drum) nothing is at risk without a hand.
+    const atRisk = e.layout.liftTop < H && (e.pilot.mode === 'air' || e.pilot.mode === 'palm' || e.pilot.mode === 'step' || e.pilot.mode === 'drift');
     if (!tr.lost && tr.countdown === 0) {
       if ((this.noHandTicks > 18 && atRisk) || carrierGone) { this.handsBackTicks = 0; this.store.set({ tracking: { lost: true, countdown: 0 } }); this.say('Show a hand to continue. The world is paused. Nothing is lost.'); return true; }
       return false;
@@ -933,7 +1077,18 @@ export class Game {
           this.hintQueued = false;
           break;
         }
-        case 'footstep': case 'board': case 'alight': this.audio.play('step'); break;
+        case 'footstep': case 'board': case 'alight': case 'path_enter': this.audio.play('step'); break;
+        case 'sign':
+          if (ev.id) this.wordSubs.get(ev.id)?.forEach((f) => f());
+          this.audio.play('inhale');
+          this.audio.musicCue('law_on');
+          break;
+        case 'path_crumble': this.audio.play('pass'); break;
+        case 'strike': this.audio.play((['drum0', 'drum1', 'drum2'] as const)[ev.v ?? 0] ?? 'drum0'); break;
+        case 'call': this.audio.play('stardrum'); break;
+        case 'wave_kick': this.audio.play('bounce'); break;
+        case 'echo_hit': this.audio.play('lock'); break;
+        case 'echo_miss': this.audio.play('pass'); break;
         case 'bell': this.audio.play('bell'); break;
         case 'gate_open': this.audio.play('gate'); break;
         case 'bridge_start': this.audio.play('tick'); break;
@@ -969,7 +1124,15 @@ export class Game {
       return;
     }
     this.autoT = this.auto ? 2.5 : 12;
-    this.store.set({ solved, interlude: { auto: Math.ceil(this.autoT) } });
+    // Stars: rescued, no falls, and quick. Campaign chambers only; a generated sky is its own reward.
+    let rating: UIState['rating'] = null;
+    if (p.chamber >= 0) {
+      const r = rate(e.misses, e.winTick / 60, parSeconds(p.solveTicks));
+      const { best, improved } = this.progress.record(CHAMBERS[p.chamber].id, r, e.misses);
+      rating = { ...r, best: best.stars, improved };
+      this.say(`${r.stars} of 3 stars: rescued${r.noFalls ? ', no falls' : ''}${r.quick ? `, under ${r.par} seconds` : ''}.`);
+    }
+    this.store.set({ solved, interlude: { auto: Math.ceil(this.autoT) }, rating });
     const next = p.chamber < 0 ? 'Back to the journey' : p.chamber === CHAMBERS.length - 1 ? 'Finish' : 'Onward';
     this.say(`What next: ${next}, or Another sky.`);
   }
@@ -982,6 +1145,7 @@ export class Game {
       for (const h of this.hands) {
         const busy = this.busy.has(h.id);
         const slot = this.slots.get(h.id) ?? -1;
+        if (!busy && this.isGesturing(h)) { views.push({ id: h.id, lm: h.lm, role: 'sign', slot: -1, contour: null }); continue; }
         views.push({ id: h.id, lm: h.lm, role: busy ? 'cover' : slot >= 0 ? 'palm' : 'idle', slot, contour: !busy && slot >= 0 ? palmContour(h.lm) : null });
       }
     }
@@ -990,6 +1154,10 @@ export class Game {
       t: this.t, dt, engine: e, hands: views, targets, reducedMotion: st.reducedMotion,
       wipe: easeInOut(this.wipe.u), hint: this.hint, lost: st.tracking.lost || st.tracking.countdown > 0, guide: st.coach,
       credits: this.credits, seed: st.program?.seed ?? 1,
+      region: e ? regionOf(st.program && st.program.chamber >= 0 ? CHAMBERS[st.program.chamber]?.id ?? null : null, e.layout.base) : null,
+      sign: st.inputMode === 'hands' && this.signWords().length && this.signReader.at
+        ? { x: this.signReader.at.x, y: this.signReader.at.y, n: this.signReader.showing, k: this.signReader.progress, read: this.signReader.value }
+        : null,
     };
     if (st.screen === 'intro' && this.introT >= 0) {
       this.renderer?.drawIntro({ ...view, engine: null, hands: [], targets: [], guide: null, lost: false, wipe: 0 }, this.introT);
@@ -1013,6 +1181,9 @@ export class Game {
         tick: e?.tick ?? 0, frame: this.frameNo, fps: Math.round(this.fps), pilot: e?.pilot.mode ?? '', flags: e?.flags ?? null,
         covered: this.cover.covered(), activeTarget: active, hands: this.hands.length, palms: e?.palms.filter(Boolean).length ?? 0,
         trackFps: this.camera.fps, misses: e?.misses ?? 0,
+        camera: this.camera.state === 'on'
+          ? `${this.camera.resolution} · ${this.camera.inferMs.toFixed(1)} ms per frame · hand ${Math.round(this.camera.distance.scale)} · reach ×${this.camera.distance.gain.toFixed(2)}`
+          : '',
       },
     });
   }

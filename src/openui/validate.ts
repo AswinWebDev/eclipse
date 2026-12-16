@@ -3,7 +3,7 @@
 // the grammar, uses an allowed combination and is solved by the reference player.
 import { createLibrary, createParser, defineComponent, type ElementNode, type ParseResult } from '@openuidev/lang-core';
 import { proveScene } from '../game/bots.ts';
-import { FINALE_COMBO, anchorsFor, findCombo, findCompound } from '../game/layouts.ts';
+import { FINALE_COMBO, anchorsFor, findCombo, findCompound, findSolo } from '../game/layouts.ts';
 import { hashString, type EffectId, type GoalType, type LawSpec, type LayoutId, type SceneSpec } from '../game/types.ts';
 import { ID_PATTERN, LIMITS, grammarError } from './grammar.ts';
 import { NO_VIEWS, makeEclipseLibrary } from './schema.ts';
@@ -115,7 +115,9 @@ export function validateProgram(raw: string, opts: ValidateOptions = {}): Progra
       if (!opts.allowFinale) errors.push('the escape law belongs to the ending and cannot be generated');
       else if (compound || layoutId !== FINALE_COMBO.layout || goal.type !== FINALE_COMBO.goal) errors.push('the escape law only works alone, in the collapse layout with the escape goal');
     } else if (!compound && !findCombo(layoutId, law.effect, goal.type)) {
-      errors.push(`unsupported combination: ${law.effect} with goal ${goal.type} in layout ${layoutId}`);
+      // Some mechanics are proven only in authored chambers and are not offered to the model yet.
+      if (!findSolo(layoutId, law.effect, goal.type)) errors.push(`unsupported combination: ${law.effect} with goal ${goal.type} in layout ${layoutId}`);
+      else if (!opts.allowFinale) errors.push(`the ${law.effect} law belongs to an authored chamber and cannot be generated`);
     }
   }
   if (!anchorsFor(layoutId, goal.type).includes(goal.anchorId)) {

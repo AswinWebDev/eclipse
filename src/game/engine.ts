@@ -2,10 +2,22 @@
 // input frames always produce the same world. No DOM, no randomness, no time source.
 import { DT, H, W, clamp, type EngineEvent, type EngineEventType, type InputFrame, type Pt, type SceneSpec } from './types.ts';
 import { PHYS, baseFlags, computeFlags, type WorldFlags } from './effects.ts';
-import { edgeX, getLayout, outward, type LayoutDef, type Platform } from './layouts.ts';
+import { edgeX, getLayout, inBeam, outward, pathPoint, pathTangent, type Drum, type LayoutDef, type Platform, type StarPath } from './layouts.ts';
+
+/** How a drum's ring of sound throws someone standing at (x, y): straight away from the drum. Shared with the reference player. */
+export function waveVelocity(d: Drum, x: number, y: number): Pt {
+  const cx = x, cy = y - PHYS.pilotHeight / 2;
+  const dx = cx - d.x, dy = cy - d.y, len = Math.max(1, Math.hypot(dx, dy));
+  return { x: (dx / len) * PHYS.waveKick, y: (dy / len) * PHYS.waveKick };
+}
+
+/** The distance a ring has to travel from a drum to reach someone standing at (x, y). */
+export function waveDistance(d: Drum, x: number, y: number): number {
+  return Math.hypot(x - d.x, y - PHYS.pilotHeight / 2 - d.y);
+}
 
 export interface Palm { slot: number; pts: Pt[]; x0: number; x1: number; cx: number; cy: number; vx: number; vy: number }
-export type PilotMode = 'drift' | 'air' | 'palm' | 'ground' | 'step' | 'hang' | 'rewind' | 'exit' | 'gone';
+export type PilotMode = 'drift' | 'air' | 'palm' | 'ground' | 'step' | 'path' | 'hang' | 'rewind' | 'exit' | 'gone';
 export type Emote = 'none' | 'brace' | 'wave' | 'salute' | 'look' | 'knock';
 
 interface StepMove { x0: number; y0: number; t: number; dur: number; to: 'palm' | 'ground'; slot: number; rel: number; platformId: string; tx: number; ty: number }
@@ -24,6 +36,8 @@ export interface Pilot {
   /** Ticks spent in the current mode. */
   modeT: number;
   step: StepMove | null;
+  /** Walking a path of stars: which one, how far along (0 at its `a` end), and which way. */
+  path: { id: string; u: number; dir: 1 | -1 } | null;
   /** 0..1 while vanishing through the portal. */
   exit: number;
 }
@@ -87,6 +101,20 @@ export class Engine {
    */
   want: { x: number; y: number; ticks: number } | null = null;
   private wanted = 0;
+  /** How solid each path of stars is, 0..1. It forms quickly and fades over about 0.75 s. */
+  pathGlow: Record<string, number> = {};
+  /** Ticks the astronaut has stood on an island with no path to take: she is waiting for a sign. */
+  waitSign = 0;
+  private arrivedBy: string | null = null;
+  /** A path she fell from where it was broken. She will not try it again until the sign changes. */
+  private distrust: string | null = null;
+  private pathReadyT = 0;
+  /** Rings of sound spreading from struck drums. */
+  waves: { drum: number; r: number; hit: boolean }[] = [];
+  /** The star's pattern: drumming it (`call`), waiting for it back (`listen`), and how much has been played back. */
+  echo: { phase: 'idle' | 'call' | 'listen' | 'done'; t: number; got: number; calls: number } | null = null;
+  /** Ticks the astronaut has waited on a ledge below the crown without being thrown. */
+  waitDrum = 0;
 
   constructor(scene: SceneSpec, opts: { flip?: boolean } = {}) {
     this.scene = scene;
@@ -96,12 +124,14 @@ export class Engine {
     this.pilot = {
       x: s.x, y: s.y, vx: 0, vy: 0, mode: s.mode === 'drift' ? 'drift' : 'ground', facing: s.facing,
       slot: -1, rel: 0.5, platformId: s.platformId ?? null, walking: false, floating: false,
-      emote: 'none', emoteT: 0, modeT: 0, step: null, exit: 0,
+      emote: 'none', emoteT: 0, modeT: 0, step: null, path: null, exit: 0,
     };
     this.checkpoint = { x: s.x, y: s.y, mode: s.mode === 'drift' ? 'drift' : 'ground', platformId: s.platformId ?? null, facing: s.facing };
     if (L.bridge) this.bridge = { theta: L.bridge.theta0, level: false, moving: false };
     if (L.gate) this.gate = { open: 0, wasOpen: false, latched: false };
     this.flags = computeFlags(scene.laws, {});
+    for (const q of this.layout.paths ?? []) this.pathGlow[q.id] = this.flags.sign === q.n ? 1 : 0;
+    if (this.layout.echo) this.echo = { phase: 'idle', t: 0, got: 0, calls: 0 };
   }
 
   // ---- public step -------------------------------------------------------
@@ -109,7 +139,7 @@ export class Engine {
   step(input: InputFrame): EngineEvent[] {
     this.events = [];
     this.tick++;
-    this.updateFlags(input.covered);
+    this.updateFlags(input.covered, input.signs ?? {});
     this.prevPalms = this.palms;
     this.palms = [0, 1].map((slot) => {
       const p = input.palms.find((q) => q.slot === slot);
@@ -117,6 +147,8 @@ export class Engine {
     });
     this.updateBridge();
     this.updateGate();
+    this.updatePaths();
+    this.updateDrums(input.strikes ?? []);
     this.updatePortal();
     this.updatePilot();
     return this.events;
@@ -142,17 +174,22 @@ export class Engine {
     this.events.push({ type, tick: this.tick, x: this.pilot.x, y: this.pilot.y, ...extra });
   }
 
-  private updateFlags(covered: Record<string, boolean>): void {
+  private updateFlags(covered: Record<string, boolean>, signs: Record<string, number>): void {
     for (const law of this.scene.laws) {
       const id = law.phrase.id;
       const now = covered[id] === true, was = this.covered[id] === true;
       if (now !== was) this.emit(now ? 'law_on' : 'law_off', { id });
     }
     this.covered = { ...covered };
-    const f = computeFlags(this.scene.laws, covered);
+    const f = computeFlags(this.scene.laws, covered, signs);
+    if (f.sign !== this.flags.sign) {
+      const law = this.scene.laws.find((l) => l.effect === 'follow_sign');
+      this.emit('sign', { id: law?.phrase.id, v: f.sign });
+      this.distrust = null;
+    }
     if (f.escape && !this.escapeLatched) { this.escapeLatched = true; this.emit('escape_latch'); }
     f.escape = this.escapeLatched;
-    if (this.gate?.latched) f.gateOpen = true;
+    if (this.gate?.latched || this.echo?.phase === 'done') f.gateOpen = true;
     this.flags = f;
   }
 
@@ -187,6 +224,76 @@ export class Engine {
     if (!open && g.wasOpen) this.emit('gate_close');
     g.wasOpen = open;
     g.open += ((open ? 1 : 0) - g.open) * 0.14;
+  }
+
+  private updatePaths(): void {
+    for (const q of this.layout.paths ?? []) {
+      const g = this.pathGlow[q.id] ?? 0;
+      this.pathGlow[q.id] = this.flags.sign === q.n ? Math.min(1, g + 1 / 18) : Math.max(0, g - 1 / 45);
+    }
+  }
+
+  /** Struck drums ring out; a ring that reaches the astronaut throws her while sound may move her. Then the star's call and answer. */
+  private updateDrums(strikes: number[]): void {
+    const drums = this.layout.drums;
+    if (!drums) return;
+    const p = this.pilot;
+    for (const k of strikes) {
+      const d = drums[k];
+      if (!d) continue;
+      this.waves.push({ drum: k, r: d.r, hit: false });
+      this.emit('strike', { v: k, x: d.x, y: d.y });
+    }
+    const step = PHYS.waveSpeed * DT;
+    for (const w of this.waves) {
+      const d = drums[w.drum];
+      w.r += step;
+      if (w.hit || p.mode !== 'ground') continue;
+      const dist = waveDistance(d, p.x, p.y);
+      if (dist > PHYS.waveReach || w.r < dist || w.r - step >= dist) continue;
+      w.hit = true;
+      if (!this.flags.soundMoves) { this.emit('wave_feel', { v: w.drum }); continue; }
+      // Only someone standing still is thrown: mid-stride, the ring passes under her boots.
+      // (She always comes to rest at the same place on a ledge, so every throw lands.)
+      if (p.walking) continue;
+      const v = waveVelocity(d, p.x, p.y);
+      this.history = [];
+      this.enterAir(v.x, v.y);
+      p.facing = v.x >= 0 ? 1 : -1;
+      this.waitDrum = 0;
+      this.emit('wave_kick', { v: w.drum });
+    }
+    this.waves = this.waves.filter((w) => w.r < PHYS.waveReach + 80);
+    this.updateEcho(strikes);
+  }
+
+  private updateEcho(strikes: number[]): void {
+    const ec = this.layout.echo, s = this.echo, p = this.pilot;
+    if (!ec || !s || s.phase === 'done') return;
+    if (s.phase === 'idle') {
+      if (p.mode === 'ground' && p.platformId === ec.platformId) { s.phase = 'call'; s.t = -50; }
+      return;
+    }
+    s.t++;
+    if (s.phase === 'call') {
+      if (s.t >= 0 && s.t % PHYS.beat === 0 && s.t / PHYS.beat < ec.pattern.length) this.emit('call', { v: ec.pattern[s.t / PHYS.beat] });
+      if (s.t >= ec.pattern.length * PHYS.beat + 12) { s.phase = 'listen'; s.t = 0; s.got = 0; s.calls++; this.emit('listen'); }
+      return;
+    }
+    for (const k of strikes) {
+      if (k === ec.pattern[s.got]) {
+        s.got++;
+        this.emit('echo_hit', { v: k });
+        if (s.got === ec.pattern.length) { s.phase = 'done'; this.emit('echo_done'); return; }
+      } else {
+        // Not the answer: the star plays its pattern again.
+        this.emit('echo_miss', { v: k });
+        s.phase = 'call'; s.t = -70; s.got = 0;
+        return;
+      }
+    }
+    // Long silence: it asks again.
+    if (s.t > 60 * 9) { s.phase = 'call'; s.t = -20; s.got = 0; }
   }
 
   private updatePortal(): void {
@@ -305,7 +412,7 @@ export class Engine {
     p.emoteT++;
     this.wanted = this.want?.ticks ?? 0;
     this.want = null;
-    if (p.mode === 'air' || p.mode === 'palm') {
+    if (p.mode === 'air' || p.mode === 'palm' || p.mode === 'path') {
       this.history.push({ x: p.x, y: p.y });
       if (this.history.length > 900) this.history.splice(0, 300);
     }
@@ -315,6 +422,7 @@ export class Engine {
       case 'palm': return this.pilotPalm();
       case 'ground': return this.pilotGround();
       case 'step': return this.pilotStep();
+      case 'path': return this.pilotPath();
       case 'rewind': return this.pilotRewind();
       case 'exit': return this.pilotExit();
       case 'hang': case 'gone': return;
@@ -541,8 +649,12 @@ export class Engine {
       else if (!this.flags.gateOpen && (p.x - g.x) * d > -30) { p.x = g.x - d * 36; this.emit('gate_bump'); }
     }
 
+    if (L.paths && this.pathGround()) return;
+
     const target = this.walkTarget();
     const goal = L.anchors[this.scene.goal.anchorId];
+    // Below the crown with nothing happening: a drum is wanted.
+    if (L.drums && p.platformId !== L.echo?.platformId) this.waitDrum++;
     if (target != null && Math.abs(target - p.x) > 1.5) {
       const dxw = target - p.x;
       p.facing = dxw > 0 ? 1 : -1;
@@ -600,6 +712,85 @@ export class Engine {
       // Waiting at the open end with no palm to step on to: one is wanted level with the ledge.
       this.wantPalm(ex + d * 100, plat.y);
     }
+  }
+
+  /**
+   * On an island at the crossroads: walk to the start of the path the law names
+   * and take it, or wait at the middle, looking up, for a sign. Returns false on
+   * the goal island, where the ordinary walk to the goal takes over.
+   */
+  private pathGround(): boolean {
+    const p = this.pilot, L = this.layout;
+    const goal = L.anchors[this.scene.goal.anchorId];
+    if (goal?.kind === 'ledge' && goal.platformId === p.platformId) { this.waitSign = 0; return false; }
+    const here = p.platformId;
+    const ways = (L.paths ?? []).filter((q) => q.a.platformId === here || q.b.platformId === here);
+    let pick: StarPath | null = ways.find((q) => q.n === this.flags.sign) ?? null;
+    if (pick && (pick.id === this.distrust || (this.pathGlow[pick.id] ?? 0) < 0.99)) pick = null;
+    // Never straight back the way she came, unless it is the only way on, and not at once.
+    if (pick && pick.id === this.arrivedBy && (ways.length > 1 || p.modeT < 70)) pick = null;
+    this.pathReadyT = pick ? this.pathReadyT + 1 : 0;
+    const end = pick ? (pick.a.platformId === here ? pick.a : pick.b) : null;
+    const tx = end ? end.x : this.platform(here)?.waitX ?? p.x;
+    if (Math.abs(tx - p.x) > 1.5) {
+      const d = tx - p.x;
+      p.facing = d > 0 ? 1 : -1;
+      p.x += Math.sign(d) * Math.min(Math.abs(d), PHYS.walkSpeed * DT);
+      p.walking = true;
+      if (p.emote !== 'none') this.setEmote('none');
+      if (p.modeT % 17 === 0) this.emit('footstep');
+      this.waitSign = end ? 0 : this.waitSign + 1;
+      return true;
+    }
+    p.walking = false;
+    p.x = tx;
+    if (pick && end && this.pathReadyT >= 24) {
+      const fromA = end === pick.a;
+      p.path = { id: pick.id, u: fromA ? 0 : 1, dir: fromA ? 1 : -1 };
+      this.setMode('path');
+      this.setEmote('none');
+      this.waitSign = 0;
+      this.emit('path_enter', { id: pick.id });
+      return true;
+    }
+    if (end) { this.waitSign = 0; return true; }
+    this.waitSign++;
+    p.facing = L.dir;
+    if (p.emote !== 'brace' || p.emoteT > 30) this.setEmote('look');
+    return true;
+  }
+
+  private pilotPath(): void {
+    const p = this.pilot, s = p.path, L = this.layout;
+    const q = s ? L.paths?.find((r) => r.id === s.id) : undefined;
+    if (!s || !q) { p.path = null; this.enterAir(0, 0); return; }
+    // A steady walking pace along the curve, however it bends.
+    const tg = pathTangent(q, s.u);
+    s.u = clamp(s.u + (s.dir * PHYS.walkSpeed * DT) / Math.max(1, Math.hypot(tg.x, tg.y)), 0, 1);
+    const pt = pathPoint(q, s.u);
+    const vx = (pt.x - p.x) / DT, vy = (pt.y - p.y) / DT;
+    p.x = pt.x; p.y = pt.y;
+    p.walking = true;
+    if (Math.abs(vx) > 5) p.facing = vx > 0 ? 1 : -1;
+    if (p.modeT % 17 === 0) this.emit('footstep');
+    // Starlight has eaten this stretch, or the law no longer names this path.
+    const broken = inBeam(L, pt);
+    if (broken || (this.pathGlow[q.id] ?? 0) <= 0.02) {
+      if (broken) this.distrust = q.id;
+      p.path = null;
+      this.emit('path_crumble', { id: q.id });
+      this.enterAir(clamp(vx * 0.5, -120, 120), clamp(vy * 0.5, 0, 120));
+      return;
+    }
+    const end = s.dir > 0 ? (s.u >= 1 ? q.b : null) : (s.u <= 0 ? q.a : null);
+    if (!end) return;
+    const plat = this.platform(end.platformId);
+    p.path = null;
+    if (!plat) { this.enterAir(0, 0); return; }
+    this.arrivedBy = q.id;
+    p.x = end.x;
+    this.landOnPlatform({ id: plat.id, x0: plat.x0, x1: plat.x1, y: plat.y });
+    this.emit('alight', { id: plat.id });
   }
 
   private pilotStep(): void {

@@ -92,6 +92,12 @@ button { font: inherit; color: inherit; }
 .eclipse-word:focus-visible .ew-frame { border-style: solid; border-color: #fff; }
 @keyframes breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.045, 1.09); } }
 .ew-text { position: relative; opacity: calc(1 - var(--dwell)); }
+/* A numeral the player rewrites by holding up fingers: each new sign lands with a small flare. */
+.eclipse-word[data-sign='yes'] .ew-text { opacity: 1; }
+.ew-count { display: inline-block; animation: ew-count-in 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.25); text-shadow: 0 0 18px rgba(255, 214, 140, 0.55); }
+@keyframes ew-count-in { from { transform: translateY(-0.35em) scale(1.25); opacity: 0; filter: blur(3px); } to { transform: none; opacity: 1; filter: none; } }
+@media (prefers-reduced-motion: reduce) { .ew-count { animation: none; } }
+.app[data-reduced='true'] .ew-count { animation: none; }
 .eclipse-word[data-you='yes'] .ew-text { filter: brightness(calc(1 + var(--pulse, 0) * 0.9)); }
 .ew-disc {
   position: absolute;
@@ -280,6 +286,8 @@ button { font: inherit; color: inherit; }
 /* A chamber's chapter heading, shown while its law is written into the sky. */
 .chapter { position: absolute; left: 0; right: 0; top: 380px; display: flex; flex-direction: column; align-items: center; gap: 10px; pointer-events: none !important; animation: chapter 2.4s ease both; }
 .chapter-no { font: 700 30px Cinzel, serif; color: var(--gold); letter-spacing: 0.2em; }
+.chapter-region { font: 600 17px Cinzel, serif; color: #c9c6f0; letter-spacing: 0.42em; text-transform: uppercase; opacity: 0.85; }
+.chapter-lore { font: italic 400 22px Georgia, 'Times New Roman', serif; color: #e8e2ff; opacity: 0.8; max-width: 900px; text-align: center; }
 .chapter-name { font: 400 64px Cinzel, serif; letter-spacing: 0.18em; text-transform: uppercase; color: #fff6e4; text-shadow: 0 0 30px rgba(246, 199, 104, 0.45), 0 2px 0 rgba(0, 0, 0, 0.5); }
 @keyframes chapter { 0% { opacity: 0; letter-spacing: 0.3em; filter: blur(6px); } 25%, 70% { opacity: 1; filter: none; } 100% { opacity: 0; } }
 .app[data-reduced='true'] .chapter { animation: none; }
@@ -322,10 +330,13 @@ button { font: inherit; color: inherit; }
 @keyframes speech-in-below { from { opacity: 0; transform: translate(-50%, -12%) scale(0.85); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 .speech-name { display: block; margin-bottom: 3px; font: 700 12px/1 Inter, sans-serif; letter-spacing: 0.16em; text-transform: uppercase; color: #e0466f; }
 /* The words appear at about the speed she says them. */
-.speech-text { display: block; clip-path: inset(0 100% 0 0); animation: speech-type var(--read) steps(28, end) 0.1s forwards; }
+.speech-text { display: block; }
+/* Each word appears as Pip says it: --at is when, from the moment the bubble opens. */
+.speech-text .w { opacity: 0; animation: speech-word 0.16s ease-out var(--at, 0s) forwards; }
 @keyframes speech-in { from { opacity: 0; transform: translate(-50%, -88%) scale(0.85); } to { opacity: 1; transform: translate(-50%, -100%) scale(1); } }
-@keyframes speech-type { to { clip-path: inset(0 0 0 0); } }
-.app[data-reduced='true'] .speech, .app[data-reduced='true'] .speech-text { animation: none; clip-path: none; }
+@keyframes speech-word { from { opacity: 0; filter: blur(2px); } to { opacity: 1; filter: none; } }
+.app[data-reduced='true'] .speech { animation: none; }
+.app[data-reduced='true'] .speech-text .w { animation: none; opacity: 1; }
 
 /* Words for the guide palm. The text is the cue; colour only repeats it. */
 .coach {
@@ -440,3 +451,34 @@ button { font: inherit; color: inherit; }
   .app[data-inspector='true'] { flex-direction: column; }
   .inspector { width: 100%; height: 46%; border-left: 0; border-top: 1px solid rgba(246, 199, 104, 0.25); }
 }
+
+/* Stars for a rescue, above the "Onward" choice. */
+.stars { display: flex; align-items: center; gap: 18px; margin-right: 10px; font-size: 15px; color: var(--dim); }
+.star-item { display: inline-flex; align-items: center; gap: 6px; }
+.star-item .icon { width: 22px; height: 22px; }
+.star-item[data-on='yes'] { color: #fff3d6; }
+.star-item[data-on='yes'] .icon { fill: var(--gold); stroke: var(--gold); filter: drop-shadow(0 0 6px rgba(246, 199, 104, 0.7)); }
+.star-best { font: 600 12px Inter, system-ui, sans-serif; letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); opacity: 0.85; }
+
+/* The sky map. */
+.skymap { position: absolute; inset: 60px 90px 110px; display: flex; flex-direction: column; gap: 18px; padding: 28px 34px; border-radius: 24px; background: rgba(8, 6, 28, 0.9); border: 1px solid rgba(246, 199, 104, 0.35); box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55); backdrop-filter: blur(6px); overflow: auto; z-index: 30; }
+.skymap-head { display: flex; align-items: center; gap: 22px; }
+.skymap-head h2 { margin: 0; font: 400 34px Cinzel, serif; letter-spacing: 0.14em; color: #fff6e4; }
+.skymap-total { margin: 0 auto 0 0; display: inline-flex; align-items: center; gap: 8px; font-size: 18px; color: var(--gold); }
+.skymap-total .icon { width: 22px; height: 22px; fill: var(--gold); }
+.regions { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.region { padding: 16px 18px; border-radius: 16px; background: linear-gradient(160deg, var(--sky), rgba(8, 6, 28, 0.6)); border: 1px solid rgba(200, 196, 240, 0.18); box-shadow: inset 0 0 60px var(--haze); }
+.region h3 { margin: 0 0 4px; font: 600 16px Cinzel, serif; letter-spacing: 0.2em; text-transform: uppercase; color: #e9e4ff; }
+.region-lore { margin: 0 0 12px; font: italic 15px Georgia, serif; color: #c9c4ee; opacity: 0.85; }
+.region-chambers { display: flex; flex-direction: column; gap: 8px; }
+.map-node { display: grid; grid-template-columns: 52px 1fr auto; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; border: 1px solid rgba(246, 199, 104, 0.25); background: rgba(6, 5, 26, 0.55); color: #f1ecff; text-align: left; cursor: pointer; font-size: 16px; position: relative; }
+.map-node:hover, .map-node:focus-visible { border-color: var(--gold); background: rgba(40, 30, 90, 0.6); }
+.map-node[data-here='yes'] { border-color: var(--gold); box-shadow: 0 0 0 2px rgba(246, 199, 104, 0.35); }
+.node-no { font: 700 16px Cinzel, serif; color: var(--gold); }
+.node-title { font: 400 17px Cinzel, serif; letter-spacing: 0.06em; }
+.node-stars span { color: rgba(200, 196, 240, 0.3); font-size: 18px; }
+.node-stars span[data-on='yes'] { color: var(--gold); text-shadow: 0 0 8px rgba(246, 199, 104, 0.7); }
+
+/* Advice on distance from the camera: quiet, at the bottom, never over the law. */
+.distance-hint { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); margin: 0; padding: 9px 18px; border-radius: 999px; background: rgba(8, 6, 28, 0.82); border: 1px solid rgba(246, 199, 104, 0.45); color: #fff3d6; font-size: 16px; white-space: nowrap; animation: rise 0.4s ease both; z-index: 20; }
+.app[data-reduced='true'] .distance-hint { animation: none; }

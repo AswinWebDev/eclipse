@@ -1,8 +1,9 @@
-// Every sound is synthesised here; there are no audio files. Each sound is
-// triggered by an engine event that also has a visible cue, so the game reads
-// the same on mute. The background music lives in music.ts and plays through
+// Every sound effect: a recorded file from public/audio where there is one, and a
+// synthesised version otherwise. Each sound is triggered by an engine event that
+// also has a visible cue, so the game reads the same on mute. The background music lives in music.ts and plays through
 // the same master volume, so muting silences both.
 import { Music, RecordedScore, levelClip, type MoodName, type MusicCue, type Score } from './music.ts';
+import type { Aligned } from '../story/pace.ts';
 
 /**
  * Recorded effects (made with ElevenLabs, see scripts/make-audio.ts), with the
@@ -24,12 +25,17 @@ const RECORDED: Partial<Record<SoundName, { file: string; db: number; max?: numb
   exhale: { file: 'exhale', db: -31 },
   win: { file: 'win', db: -23 },
   pass: { file: 'pass', db: -29 },
+  drum0: { file: 'drum_low', db: -19 },
+  drum1: { file: 'drum_mid', db: -19 },
+  drum2: { file: 'drum_high', db: -19 },
+  stardrum: { file: 'drum_star', db: -18 },
 };
 const synthOnly = typeof location !== 'undefined' && new URLSearchParams(location.search).has('synth');
 
 export type SoundName =
   | 'whistle' | 'inhale' | 'exhale' | 'thump' | 'suit' | 'bounce' | 'bell' | 'rewind' | 'step'
-  | 'gate' | 'clack' | 'portal' | 'win' | 'pass' | 'tick' | 'lock' | 'vanish';
+  | 'gate' | 'clack' | 'portal' | 'win' | 'pass' | 'tick' | 'lock' | 'vanish'
+  | 'drum0' | 'drum1' | 'drum2' | 'stardrum';
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -41,6 +47,8 @@ export class AudioEngine {
   /** Music goes through this, so it can dip while Pip speaks. */
   private musicBus: GainNode | null = null;
   private voices = new Map<string, { buffer: AudioBuffer; offset: number; gain: number }>();
+  /** When each word is said in each recorded line (public/audio/voice/timings.json). */
+  private timings: Record<string, Aligned> = {};
   private voiceSrc: AudioBufferSourceNode | null = null;
   private samples = new Map<SoundName, { buffer: AudioBuffer; offset: number; gain: number }>();
   private musicOn = true;
@@ -107,6 +115,10 @@ export class AudioEngine {
 
   private async loadVoices(ctx: AudioContext): Promise<void> {
     const { LINES } = await import('../story/script.ts');
+    try {
+      const r = await fetch('/audio/voice/timings.json');
+      if (r.ok) this.timings = (await r.json()) as Record<string, Aligned>;
+    } catch { /* without timings the bubble keeps a reading pace */ }
     // Openings first, so the first line a player hears is ready soonest.
     const order = [...LINES].sort((a, b) => Number(!/intro|catch/.test(a.id)) - Number(!/intro|catch/.test(b.id)));
     for (let i = 0; i < order.length; i += 6) {
@@ -126,6 +138,16 @@ export class AudioEngine {
   voiceLength(id: string): number | null {
     const v = this.voices.get(id);
     return v && this.enabled ? v.buffer.duration - v.offset : null;
+  }
+
+  /**
+   * When each word of a recorded line is said, and the leading silence the
+   * player skips, or null when the line will not be heard (no recording, or sound off).
+   */
+  voiceTiming(id: string): { aligned: Aligned | null; offset: number } | null {
+    const v = this.voices.get(id);
+    if (!v || !this.enabled || !this.ctx) return null;
+    return { aligned: this.timings[id] ?? null, offset: v.offset };
   }
 
   /** Speaks one of Pip's lines over the music, which dips while she talks. Stops any line still playing. */
@@ -281,6 +303,11 @@ export class AudioEngine {
       case 'win': for (const [f, dl] of [[880, 0], [1108.7, 0.11], [1318.5, 0.22]] as const) this.tone('triangle', f, f, 0.5, 0.06, dl); break;
       case 'pass': this.tone('sine', 700, 300, 0.3, 0.025, 0, 0.05); break;
       case 'tick': this.tone('sine', 1200, 1200, 0.03, 0.04); break;
+      // Hand drums: a pitched body that drops as it decays, and a slap of skin.
+      case 'drum0': this.tone('sine', 150, 70, 0.5, 0.45); this.noise(1400, 300, 0.05, 0.12, 1, 0, 0.1); break;
+      case 'drum1': this.tone('sine', 205, 100, 0.42, 0.42); this.noise(1700, 400, 0.05, 0.12, 1, 0, 0.1); break;
+      case 'drum2': this.tone('sine', 270, 140, 0.36, 0.4); this.noise(2100, 500, 0.05, 0.12, 1, 0, 0.1); break;
+      case 'stardrum': this.tone('sine', 82, 40, 1.4, 0.55); this.tone('triangle', 164, 80, 0.8, 0.08); this.noise(600, 120, 0.3, 0.1, 0.8, 0, 0.3); break;
       case 'lock': this.tone('triangle', 880, 880, 0.05, 0.06); this.tone('triangle', 1320, 1320, 0.08, 0.06, 0.06); break;
       case 'vanish': this.tone('sine', 660, 1980, 0.9, 0.07, 0, 0.2); this.noise(3000, 8000, 0.9, 0.03, 2.5, 0, 0.5); break;
     }

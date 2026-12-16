@@ -41,6 +41,25 @@ gateLaw = Law("threshold", "THE GATE OPENS ", stars, ".", "admit_pilot")
 stars = EclipseWord("stars", "ONLY FOR STARS", "")
 beyond = Goal("pass_gate", "beyond_gate")`,
   },
+  // A new gesture: Pip is lost, you cannot speak, so you hold up fingers. The number
+  // you show is written into the law, and that path of stars becomes solid.
+  {
+    id: 'crossroads', title: 'The crossroads',
+    source: `root = Sky("cross_east", [pathLaw], home)
+pathLaw = Law("paths", "ONLY PATH ", count, " IS SOLID.", "follow_sign")
+count = EclipseWord("count", "ONE", "")
+home = Goal("reach_island", "far_island")`,
+  },
+  // A second new gesture: strike drums of starlight. With NEVER covered, a drum's
+  // ring of sound throws Pip up to the next ledge; at the top the star drums a
+  // pattern, and playing it back opens the way.
+  {
+    id: 'drum', title: 'The drum',
+    source: `root = Sky("drum_east", [drumLaw], crown)
+drumLaw = Law("drum", "SOUND ", unmoved, " MOVES YOU.", "sound_lifts")
+unmoved = EclipseWord("unmoved", "NEVER", "")
+crown = Goal("answer_star", "star_crown")`,
+  },
   // Two laws at once. The hand on one word must move to the other at the right moment.
   {
     id: 'relay', title: 'The relay',

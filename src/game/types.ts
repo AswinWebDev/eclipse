@@ -7,10 +7,10 @@ export const H = 900;
 /** Fixed physics step, 60 Hz. */
 export const DT = 1 / 60;
 
-export const EFFECT_IDS = ['solid_palm', 'bounce_palm', 'float_pilot', 'move_bridge', 'admit_pilot', 'escape'] as const;
+export const EFFECT_IDS = ['solid_palm', 'bounce_palm', 'float_pilot', 'move_bridge', 'admit_pilot', 'follow_sign', 'sound_lifts', 'escape'] as const;
 export type EffectId = (typeof EFFECT_IDS)[number];
 
-export const GOAL_TYPES = ['reach_arch', 'ring_bell', 'reach_shelf', 'cross_bridge', 'pass_gate', 'escape'] as const;
+export const GOAL_TYPES = ['reach_arch', 'ring_bell', 'reach_shelf', 'cross_bridge', 'pass_gate', 'reach_island', 'answer_star', 'escape'] as const;
 export type GoalType = (typeof GOAL_TYPES)[number];
 
 export const LAYOUT_IDS = [
@@ -19,6 +19,8 @@ export const LAYOUT_IDS = [
   'tide_east', 'tide_west',
   'clock_east', 'clock_west',
   'gate_east', 'gate_west',
+  'cross_east', 'cross_west',
+  'drum_east', 'drum_west',
   'collapse',
 ] as const;
 export type LayoutId = (typeof LAYOUT_IDS)[number];
@@ -37,7 +39,14 @@ export interface SceneSpec { layoutId: LayoutId; laws: LawSpec[]; goal: GoalSpec
 /** Upper contour of one free (non-covering) hand, sorted by ascending x, in world units. */
 export interface PalmInput { slot: number; pts: Pt[] }
 /** Everything the simulation is allowed to know about the player for one tick. */
-export interface InputFrame { palms: PalmInput[]; covered: Record<string, boolean> }
+export interface InputFrame {
+  palms: PalmInput[];
+  covered: Record<string, boolean>;
+  /** Signs the player is showing, keyed by the word they rewrite: how many fingers (1, 2, 3 or 5). */
+  signs?: Record<string, number>;
+  /** Drums struck on this tick, by index into the layout's drums. */
+  strikes?: number[];
+}
 
 export type EngineEventType =
   | 'fall' | 'land' | 'fallthrough' | 'slip' | 'bounce' | 'miss' | 'rewind_done'
@@ -45,6 +54,8 @@ export type EngineEventType =
   | 'law_on' | 'law_off' | 'float_on' | 'float_off'
   | 'bridge_start' | 'bridge_stop' | 'bridge_lock'
   | 'gate_open' | 'gate_close' | 'gate_latch' | 'gate_bump'
+  | 'sign' | 'path_enter' | 'path_crumble'
+  | 'strike' | 'wave_kick' | 'wave_feel' | 'call' | 'listen' | 'echo_hit' | 'echo_miss' | 'echo_done'
   | 'escape_latch' | 'portal' | 'salute' | 'vanish';
 
 export interface EngineEvent { type: EngineEventType; tick: number; x?: number; y?: number; slot?: number; id?: string; v?: number }

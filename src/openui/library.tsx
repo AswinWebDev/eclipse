@@ -44,13 +44,20 @@ function EclipseWordView({ props }: ComponentRenderProps<{ id: string; text: str
     (cb) => (rt ? rt.subscribe(props.id, cb) : noop()),
     () => (rt ? rt.isCovered(props.id) : false),
   );
-  // Mirror the eclipse into the OpenUI renderer's own state, keyed by the word's id.
+  // A word a hand rewrites by counting reads as the numeral last signed.
+  const sign = useSyncExternalStore(
+    (cb) => (rt ? rt.subscribe(props.id, cb) : noop()),
+    () => (rt ? rt.signText(props.id) : null),
+  );
+  // Mirror the eclipse (and the sign) into the OpenUI renderer's own state, keyed by the word's id.
   const field = useStateField<boolean>(`eclipse.${props.id}`, false);
+  const signField = useStateField<string>(`sign.${props.id}`, '');
   const sent = useRef<boolean | null>(null);
+  const sentSign = useRef<string | null>(null);
   useEffect(() => {
-    if (!rt || rt.preview || sent.current === covered) return;
-    sent.current = covered;
-    field.setValue(covered);
+    if (!rt || rt.preview) return;
+    if (sent.current !== covered) { sent.current = covered; field.setValue(covered); }
+    if (sign !== null && sentSign.current !== sign) { sentSign.current = sign; signField.setValue(sign); }
   });
 
   useLayoutEffect(() => {
@@ -73,6 +80,24 @@ function EclipseWordView({ props }: ComponentRenderProps<{ id: string; text: str
   }, [covered, props.replacement]);
 
   const preview = !rt || rt.preview;
+  if (sign !== null) {
+    return (
+      <span
+        ref={ref}
+        className="eclipse-word"
+        role="button"
+        aria-label={`Path ${sign.toLowerCase()}. Hold up fingers to name another path, or press 1, 2, 3 or 5.`}
+        tabIndex={preview ? -1 : 0}
+        data-word={props.id}
+        data-sign="yes"
+        onClick={() => rt?.toggle(props.id)}
+        onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); rt?.toggle(props.id); } }}
+      >
+        <span className="ew-frame" aria-hidden="true" />
+        <span className="ew-text ew-count" key={sign}>{sign}</span>
+      </span>
+    );
+  }
   return (
     <span
       ref={ref}

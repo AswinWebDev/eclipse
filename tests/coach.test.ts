@@ -5,7 +5,7 @@ import { CHAMBERS } from '../src/openui/fixtures.ts';
 import { validateProgram } from '../src/openui/validate.ts';
 import { palmContour, uprightHand } from '../src/input/handGeometry.ts';
 import { surfaceY } from '../src/game/engine.ts';
-import { COACH_DELAY, ONE_HAND_DELAY, coachCue, looksOneHanded, sameCue } from '../src/app/coach.ts';
+import { COACH_DELAY, ONE_HAND_DELAY, SIGN_DELAY, coachCue, looksOneHanded, sameCue } from '../src/app/coach.ts';
 import type { EngineEvent, InputFrame, PalmInput, SceneSpec } from '../src/game/types.ts';
 
 const sceneOf = (id: string): SceneSpec => {
@@ -129,6 +129,22 @@ describe('the guide is always a place the astronaut accepts', () => {
         if (scene.laws[0].effect === 'move_bridge') {
           // The bridge is stopped by letting go of a word. No palm is ever asked for.
           expect(e.want).toBeNull();
+          return;
+        }
+        if (scene.laws[0].effect === 'sound_lifts') {
+          // At the drum a strike is wanted, never a palm; the guide is a flat hand over the drum that throws her higher.
+          expect(e.want).toBeNull();
+          const cue = coachCue(e, { holding: false, oneHand: false, locked: false });
+          expect(cue?.drum).toBe(true);
+          return;
+        }
+        if (scene.laws[0].effect === 'follow_sign') {
+          // At the crossroads a sign is wanted, never a palm; the sign guide shows in the sky, clear of the law.
+          expect(e.want).toBeNull();
+          expect(e.waitSign).toBeGreaterThan(SIGN_DELAY);
+          const cue = coachCue(e, { holding: false, oneHand: false, locked: false });
+          expect(cue?.sign).toBe(true);
+          expect(cue!.x > 800).toBe(e.layout.lawSide === 'left');
           return;
         }
         expect(e.want, 'the astronaut should be waiting for a palm').not.toBeNull();

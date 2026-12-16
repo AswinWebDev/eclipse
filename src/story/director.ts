@@ -49,6 +49,7 @@ export class StoryDirector {
     const at = t + 2.2;
     if (chamber === null) this.push('any_sky', at, STORY, 20);
     else if (chamber === 'ending') { this.push('ending_start', at, STORY, 30); this.push('ending_answer', at + 0.1, STORY, 30); }
+    else if (chamber === 'crossroads') { this.push('crossroads_start', at, STORY, 20); this.push('crossroads_mute', at + 0.1, STORY, 30); }
     else this.push(`${chamber}_start`, at, STORY, 20);
   }
 
@@ -61,6 +62,7 @@ export class StoryDirector {
       case 'fallthrough': if (c === 'catch') this.push('catch_through', t, REACT, 3); break;
       case 'miss':
         this.misses++;
+        if (c === 'crossroads') { this.push('crossroads_broken', t + 0.5, REACT, 4); break; }
         if (this.misses >= (c === 'catch' ? 3 : 2)) this.push('any_miss', t + 0.4, CHATTER, 3);
         break;
       case 'rewind_done':
@@ -72,6 +74,13 @@ export class StoryDirector {
         if (ev.slot != null && c === 'catch' && !this.caught) { this.caught = true; this.dropAll(); this.push('catch_caught', t + 0.25, STORY, 6); }
         break;
       case 'bounce': if (c === 'bell') this.push('bell_bounce', t, REACT, 2); break;
+      case 'wave_feel': if (c === 'drum') this.push('drum_feel', t + 0.2, REACT, 4); break;
+      case 'wave_kick': if (c === 'drum') this.push('drum_kick', t + 0.1, REACT, 3); break;
+      case 'call': if (c === 'drum') this.push('drum_call', t + 0.2, STORY, 10); break;
+      case 'listen': if (c === 'drum') this.push('drum_listen', t, STORY, 10); break;
+      case 'echo_miss': if (c === 'drum') this.push('drum_wrong', t + 0.2, REACT, 4); break;
+      case 'sign': if (c === 'crossroads') this.push('crossroads_sign', t + 0.3, REACT, 3); break;
+      case 'alight': if (c === 'crossroads' && ev.id === 'nook') this.push('crossroads_dead', t + 0.3, REACT, 4); break;
       case 'float_on': if (c === 'tide') this.push('tide_float', t + 0.3, REACT, 3); break;
       case 'bridge_lock': if (c === 'clock') this.push('clock_lock', t, REACT, 2); break;
       case 'gate_open': if (c === 'threshold') this.push('threshold_open', t, REACT, 2); break;

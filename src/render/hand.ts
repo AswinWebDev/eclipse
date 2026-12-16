@@ -20,6 +20,8 @@ export const HAND_STYLES = {
   ghost: { fill: ['#2a2a78', '#12113c'], rim: '#9ea6f2', rimWidth: 2, glow: null, alpha: 0.4, starAlpha: 0.5 },
   cover: { fill: ['#07061a', '#020109'], rim: '#ffe6ad', rimWidth: 2.4, glow: 'rgba(255,214,140,0.7)', alpha: 1, starAlpha: 0.22 },
   idle: { fill: ['#241c66', '#0d0a30'], rim: '#b9b4ec', rimWidth: 2.2, glow: null, alpha: 0.78, starAlpha: 0.7 },
+  // A hand raised to sign: bright, warm, clearly speaking rather than holding.
+  sign: { fill: ['#33298e', '#110d3c'], rim: '#ffe6ad', rimWidth: 2.8, glow: 'rgba(255,214,140,0.65)', alpha: 0.92, starAlpha: 0.95 },
   guide: { fill: ['#1a1650', '#0d0a30'], rim: '#f6c768', rimWidth: 2.4, glow: 'rgba(246,199,104,0.5)', alpha: 0.55, starAlpha: 0.3 },
 } satisfies Record<string, HandStyle>;
 

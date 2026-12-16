@@ -74,6 +74,7 @@ export class PilotPainter {
         break;
       case 'palm':
       case 'ground':
+      case 'path':
       case 'exit':
       case 'gone': {
         if (p.walking) {

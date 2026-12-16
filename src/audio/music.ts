@@ -23,7 +23,7 @@ const MIXOLYDIAN = [0, 2, 4, 5, 7, 9, 10] as const;
 const DORIAN = [0, 2, 3, 5, 7, 9, 10] as const;
 const AEOLIAN = [0, 2, 3, 5, 7, 8, 10] as const;
 
-export type MoodName = 'arch' | 'bell' | 'tide' | 'clock' | 'gate' | 'collapse' | 'credits';
+export type MoodName = 'arch' | 'bell' | 'tide' | 'clock' | 'gate' | 'cross' | 'drum' | 'collapse' | 'credits';
 
 /** One mood per kind of place, so the same room keeps its key when a new law is written over it. */
 export const MOODS: Record<MoodName, Mood> = {
@@ -37,6 +37,10 @@ export const MOODS: Record<MoodName, Mood> = {
   clock: { root: 45, mode: AEOLIAN, prog: [0, 5, 2, 6], bpm: 72, density: 0.46, bright: 680 },
   // Patient and warm.
   gate: { root: 53, mode: DORIAN, prog: [0, 3, 0, 4], bpm: 60, density: 0.4, bright: 720 },
+  // Choosing a way: curious, a question left open.
+  cross: { root: 47, mode: DORIAN, prog: [0, 4, 5, 3], bpm: 64, density: 0.44, bright: 840 },
+  // The star's own rhythm: pulsing, expectant.
+  drum: { root: 45, mode: DORIAN, prog: [0, 6, 4, 0], bpm: 76, density: 0.5, bright: 780 },
   // The star folds in: sparse, falling.
   collapse: { root: 50, mode: AEOLIAN, prog: [0, 5, 3, 4], bpm: 54, density: 0.24, bright: 560 },
   // After the escape: home, resolved.

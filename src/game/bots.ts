@@ -1,11 +1,40 @@
 // Scripted reference players. Each one drives the real engine through the same
 // InputFrame a person produces, so a pass here proves a scene has a solution.
 // They also power the autoplay used for unattended browser checks.
-import { Engine } from './engine.ts';
-import { edgeX, getLayout, outward, type Platform } from './layouts.ts';
-import { clamp, type InputFrame, type PalmInput, type SceneSpec } from './types.ts';
+import { Engine, waveDistance, waveVelocity } from './engine.ts';
+import { PHYS } from './effects.ts';
+import { edgeX, getLayout, outward, pathBroken, type LayoutDef, type Platform, type StarPath } from './layouts.ts';
+import { DT, H, W, clamp, type InputFrame, type PalmInput, type SceneSpec } from './types.ts';
 
 export type Bot = (e: Engine) => InputFrame;
+
+/** Where a throw from (x, y) at (vx, vy) comes down, by the engine's own air physics: a ledge's id, or null for the void. */
+export function predictLanding(L: LayoutDef, x: number, y: number, vx: number, vy: number): string | null {
+  for (let i = 0; i < 600; i++) {
+    vy = Math.min(vy + PHYS.gravity * DT, PHYS.terminal);
+    vx *= PHYS.airDrag;
+    const px = x, py = y;
+    x += vx * DT; y += vy * DT;
+    if (vy > 0) for (const s of L.platforms) if (py <= s.y + 2 && y >= s.y && x >= s.x0 - 4 && x <= s.x1 + 4) return s.id;
+    if (y > H + 90 || y < -150 || x < -90 || x > W + 90) return null;
+  }
+  return null;
+}
+
+/** The drum whose ring would throw the astronaut on to a higher ledge, or -1. */
+export function pickDrum(e: Engine): number {
+  const L = e.layout, p = e.pilot, drums = L.drums ?? [];
+  const here = L.platforms.find((q) => q.id === p.platformId);
+  if (!here) return -1;
+  let best = -1, bestY = here.y;
+  drums.forEach((d, k) => {
+    if (waveDistance(d, p.x, p.y) > PHYS.waveReach) return;
+    const v = waveVelocity(d, p.x, p.y);
+    const to = L.platforms.find((q) => q.id === predictLanding(L, p.x, p.y, v.x, v.y));
+    if (to && to.y < bestY - 1) { best = k; bestY = to.y; }
+  });
+  return best;
+}
 
 const HALF = 88;
 
@@ -133,6 +162,52 @@ export function makeBot(scene: SceneSpec, useLaw = true, flip = false, skip: str
         else if (p.platformId === walk?.id) cover = true;
         return frame();
       };
+
+    case 'follow_sign': {
+      // Like a player who can see the whole map: show the number of the first
+      // unbroken path on the shortest way from Pip's island to the goal.
+      const goalPlat = goal?.kind === 'ledge' ? goal.platformId : '';
+      const intact = (L.paths ?? []).filter((q) => !pathBroken(L, q));
+      const route = (from: string): StarPath | null => {
+        const first = new Map<string, StarPath | null>([[from, null]]);
+        const queue = [from];
+        while (queue.length) {
+          const at = queue.shift()!;
+          if (at === goalPlat) return first.get(at) ?? null;
+          for (const q of intact) {
+            const to = q.a.platformId === at ? q.b.platformId : q.b.platformId === at ? q.a.platformId : null;
+            if (!to || first.has(to)) continue;
+            first.set(to, first.get(at) ?? q);
+            queue.push(to);
+          }
+        }
+        return null;
+      };
+      let sign = 0;
+      return (e) => {
+        const p = e.pilot;
+        if (p.mode === 'ground' && p.platformId) { const q = route(p.platformId); if (q) sign = q.n; }
+        return { palms: [], covered: {}, signs: useLaw && sign ? { [wordId]: sign } : {} };
+      };
+    }
+
+    case 'sound_lifts': {
+      // Cover the word, wait for Pip to stand still, strike the drum that throws her
+      // higher; on the crown, play back what the star drummed.
+      let cool = 0;
+      return (e) => {
+        const p = e.pilot, ec = e.echo, crown = L.echo?.platformId;
+        cover = true;
+        const strikes: number[] = [];
+        if (cool > 0) cool--;
+        if (ec?.phase === 'listen' && cool === 0) { strikes.push(L.echo!.pattern[ec.got]); cool = 26; }
+        else if (p.mode === 'ground' && !p.walking && p.modeT > 20 && p.platformId !== crown && cool === 0 && e.waves.length === 0) {
+          const k = pickDrum(e);
+          if (k >= 0) { strikes.push(k); cool = 70; }
+        }
+        return { palms: [], covered: { [wordId]: useLaw && cover }, strikes };
+      };
+    }
 
     case 'escape':
       return (e) => {

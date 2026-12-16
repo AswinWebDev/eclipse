@@ -13,6 +13,8 @@ const PATHS: Record<string, ReactNode> = {
   spark: <path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7Z" />,
   music: <><path d="M9 18V6l11-2v12" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="17.5" cy="16" r="2.5" /></>,
   lock: <><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
+  map: <><circle cx="5" cy="17" r="1.6" /><circle cx="10" cy="8" r="1.6" /><circle cx="15" cy="14" r="1.6" /><circle cx="19.5" cy="5" r="1.6" /><path d="m6.2 15.6 2.9-6.1m2.2.3 2.6 4.6m1.6-1.3 3.4-7" /></>,
+  star: <path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9L12 3.5Z" />,
 };
 
 export function Icon({ name }: { name: keyof typeof PATHS | string }): ReactNode {

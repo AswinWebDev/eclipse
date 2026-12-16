@@ -5,14 +5,44 @@
 import type { HandLandmarker } from '@mediapipe/tasks-vision';
 import { H, W, type Pt } from '../game/types.ts';
 import { palmCenter, type Landmarks } from './handGeometry.ts';
+import { DistanceAdapter, GLIDE, HandFilter, glide } from './tracking.ts';
 
-export interface TrackedHand { id: number; lm: Landmarks; lastSeen: number; coasting: boolean; /** Palm velocity per update, used to tell crossing hands apart. */ vx: number; vy: number }
+export interface TrackedHand {
+  id: number;
+  lm: Landmarks;
+  lastSeen: number;
+  coasting: boolean;
+  /** Filtered palm velocity, world units per second: to predict where it is going, and to tell crossing hands apart. */
+  vx: number; vy: number;
+}
 export type CameraState = 'off' | 'starting' | 'on' | 'denied' | 'unavailable' | 'error';
 
 /** How far outside the camera's centre a hand must reach to touch the stage edge. */
 const REACH_GAIN = 1.18;
 /** Keep a hand alive this long after the tracker loses it, so a dropped frame never drops the astronaut. */
 const COAST_MS = 380;
+/**
+ * A detection this far (world units) from where a known hand should be is a
+ * different hand. Matching against where the hand should be by now (its last
+ * position moved on by its velocity) means a fast hand found again after a
+ * dropout is well inside this; a jump further than this is another hand, and
+ * the one that was there coasts out as before.
+ */
+const MATCH = 520;
+
+/**
+ * The tracker's settings. Lower confidences keep a fast, blurred hand tracked
+ * instead of dropping it and searching for it from scratch; the camera is asked
+ * for a sharp 16:9 picture (no crop needed for the 16:9 stage) at up to 60 fps.
+ */
+export const TRACK = {
+  minHandDetectionConfidence: 0.5,
+  minHandPresenceConfidence: 0.4,
+  minTrackingConfidence: 0.35,
+  video: { width: { ideal: 1280 }, height: { ideal: 720 }, aspectRatio: { ideal: 16 / 9 }, frameRate: { ideal: 60, max: 60 } },
+  /** If one inference takes longer than this (ms) for a while, the camera drops to a smaller picture once. */
+  slowMs: 26,
+} as const;
 
 /**
  * Maps a normalised camera landmark to world units. Mirrors x exactly once and
@@ -25,10 +55,22 @@ export function mapLandmark(nx: number, ny: number, videoW: number, videoH: numb
   return { x: (x - W / 2) * REACH_GAIN + W / 2, y: (y - H / 2) * REACH_GAIN + H / 2 };
 }
 
-/** Matches new detections to where each known hand was heading, so ids do not swap when hands cross. */
+/**
+ * Keeps two hands from frame to frame: matches each detection to where a known
+ * hand should be by now (so ids do not swap when hands cross), smooths each with
+ * a One Euro filter, and lets a hand that drops out for a moment glide on.
+ */
 export class HandRegistry {
   hands: TrackedHand[] = [];
+  private filters = new Map<number, HandFilter>();
   private nextId = 1;
+
+  /** Where a known hand's palm should be at `now`, had it kept going. */
+  private expected(h: TrackedHand, now: number): Pt {
+    const c = palmCenter(h.lm);
+    const t = Math.min(now - h.lastSeen, GLIDE.coastMs) / 1000;
+    return { x: c.x + h.vx * t, y: c.y + h.vy * t };
+  }
 
   update(detections: Landmarks[], now: number): TrackedHand[] {
     const free = new Set(this.hands.map((_, i) => i));
@@ -36,41 +78,50 @@ export class HandRegistry {
     detections.forEach((lm, det) => {
       const c = palmCenter(lm);
       this.hands.forEach((h, hand) => {
-        const hc = palmCenter(h.lm);
-        pairs.push({ d: Math.hypot(c.x - (hc.x + h.vx), c.y - (hc.y + h.vy)), det, hand });
+        const e = this.expected(h, now);
+        pairs.push({ d: Math.hypot(c.x - e.x, c.y - e.y), det, hand });
       });
     });
     pairs.sort((a, b) => a.d - b.d);
     const usedDet = new Set<number>();
     for (const p of pairs) {
-      if (usedDet.has(p.det) || !free.has(p.hand) || p.d > 520) continue;
+      if (usedDet.has(p.det) || !free.has(p.hand) || p.d > MATCH) continue;
       usedDet.add(p.det);
       free.delete(p.hand);
       const h = this.hands[p.hand];
-      const was = palmCenter(h.lm), now2 = palmCenter(detections[p.det]);
-      const step = Math.hypot(now2.x - was.x, now2.y - was.y);
-      h.vx = h.vx * 0.4 + (now2.x - was.x) * 0.6;
-      h.vy = h.vy * 0.4 + (now2.y - was.y) * 0.6;
-      // Light adaptive smoothing: steady hands are filtered more than fast ones.
-      const alpha = Math.min(0.9, 0.35 + step / 120);
-      h.lm = h.lm.map((q, i) => ({ x: q.x + (detections[p.det][i].x - q.x) * alpha, y: q.y + (detections[p.det][i].y - q.y) * alpha }));
+      const f = this.filters.get(h.id)!;
+      h.lm = f.filter(detections[p.det], now);
+      h.vx = f.velocity.x; h.vy = f.velocity.y;
       h.lastSeen = now;
       h.coasting = false;
     }
     detections.forEach((lm, det) => {
-      if (!usedDet.has(det)) this.hands.push({ id: this.nextId++, lm: lm.map((q) => ({ ...q })), lastSeen: now, coasting: false, vx: 0, vy: 0 });
+      if (usedDet.has(det)) return;
+      const f = new HandFilter();
+      const h: TrackedHand = { id: this.nextId++, lm: f.filter(lm, now), lastSeen: now, coasting: false, vx: 0, vy: 0 };
+      this.filters.set(h.id, f);
+      this.hands.push(h);
     });
     this.hands = this.hands.filter((h) => {
       if (h.lastSeen === now) return true;
       h.coasting = true;
-      h.vx *= 0.5; h.vy *= 0.5;
       return now - h.lastSeen < COAST_MS;
     });
     if (this.hands.length > 2) this.hands = this.hands.sort((a, b) => b.lastSeen - a.lastSeen).slice(0, 2);
+    for (const id of [...this.filters.keys()]) if (!this.hands.some((h) => h.id === id)) this.filters.delete(id);
     return this.hands;
   }
 
-  clear(): void { this.hands = []; }
+  /**
+   * The hands as they should be shown at `now`: moved on by their velocity since
+   * their last detection, for less than a camera frame while tracking, or gliding
+   * to a stop through a short dropout.
+   */
+  view(now: number): TrackedHand[] {
+    return this.hands.map((h) => ({ ...h, lm: glide(h.lm, { x: h.vx, y: h.vy }, now - h.lastSeen, h.coasting) }));
+  }
+
+  clear(): void { this.hands = []; this.filters.clear(); }
 }
 
 export class CameraHands {
@@ -91,6 +142,13 @@ export class CameraHands {
   private parity = false;
   /** Smoothed cost of one inference, in milliseconds. */
   inferMs = 0;
+  /** Hand size and reach, whatever the distance from the camera. */
+  readonly distance = new DistanceAdapter();
+  /** What the camera actually delivers, for the inspector. */
+  resolution = '';
+  private slow = 0;
+  private steppedDown = false;
+  private lastFrameAt = 0;
   private onState: () => void;
 
   constructor(onState: () => void) { this.onState = onState; }
@@ -107,7 +165,7 @@ export class CameraHands {
     if (!navigator.mediaDevices?.getUserMedia) { this.set('unavailable', 'This browser cannot open a camera here.'); return false; }
     try {
       // Video only. No audio is ever requested.
-      this.stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }, audio: false });
+      this.stream = await navigator.mediaDevices.getUserMedia({ video: { ...TRACK.video, facingMode: 'user' }, audio: false });
     } catch (err) {
       const name = (err as DOMException)?.name ?? '';
       if (name === 'NotAllowedError' || name === 'SecurityError') this.set('denied', 'Camera permission was not granted.');
@@ -122,7 +180,9 @@ export class CameraHands {
         vision.HandLandmarker.createFromOptions(files, {
           baseOptions: { modelAssetPath: '/models/hand_landmarker.task', delegate },
           runningMode: 'VIDEO', numHands: 2,
-          minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+          minHandDetectionConfidence: TRACK.minHandDetectionConfidence,
+          minHandPresenceConfidence: TRACK.minHandPresenceConfidence,
+          minTrackingConfidence: TRACK.minTrackingConfidence,
         });
       try { this.landmarker = await make('GPU'); } catch { this.landmarker = await make('CPU'); }
       // A private, detached element: it is never added to the document.
@@ -138,6 +198,10 @@ export class CameraHands {
       return false;
     }
     this.lastDetection = performance.now();
+    this.distance.reset();
+    this.slow = 0;
+    this.steppedDown = false;
+    this.describe();
     this.set('on');
     this.loop();
     return true;
@@ -161,7 +225,12 @@ export class CameraHands {
       detections = (res.landmarks ?? []).map((hand) => hand.map((p) => mapLandmark(p.x, p.y, video.videoWidth, video.videoHeight)));
     } catch { /* a failed frame is simply a frame with no hands */ }
     this.inferMs += (performance.now() - now - this.inferMs) * 0.1;
+    // A machine that cannot keep up with the sharp picture gets a smaller one, once, before frames are skipped.
+    this.slow = this.inferMs > TRACK.slowMs ? this.slow + 1 : 0;
+    if (this.slow > 45 && !this.steppedDown) this.stepDown();
     if (detections.length) this.lastDetection = now;
+    this.distance.update(detections, this.lastFrameAt ? (now - this.lastFrameAt) / 1000 : 0);
+    this.lastFrameAt = now;
     this.registry.update(detections, now);
     this.frames++;
     if (now - this.fpsT > 1000) { this.fps = Math.round((this.frames * 1000) / (now - this.fpsT)); this.frames = 0; this.fpsT = now; }
@@ -171,7 +240,19 @@ export class CameraHands {
     // Age out hands even if the camera stalls.
     const now = performance.now();
     this.registry.hands = this.registry.hands.filter((h) => now - h.lastSeen < COAST_MS);
-    return this.registry.hands;
+    // Predicted to this moment, then sized and placed for the player's distance from the camera.
+    return this.registry.view(now).map((h) => ({ ...h, lm: this.distance.apply(h.lm) }));
+  }
+
+  private stepDown(): void {
+    this.steppedDown = true;
+    const track = this.stream?.getVideoTracks()[0];
+    void track?.applyConstraints({ width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 30 } }).then(() => this.describe()).catch(() => { /* keep the picture we have */ });
+  }
+
+  private describe(): void {
+    const st = this.stream?.getVideoTracks()[0]?.getSettings();
+    this.resolution = st ? `${st.width ?? '?'}×${st.height ?? '?'} at ${Math.round(st.frameRate ?? 0)} fps` : '';
   }
 
   /** Releases the camera. Safe to call at any time, including on page exit. */

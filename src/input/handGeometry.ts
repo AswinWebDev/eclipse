@@ -149,3 +149,30 @@ const UPRIGHT: Pt[] = [
 export function uprightHand(x: number, y: number, side: 1 | -1 = 1, size = 1): Landmarks {
   return UPRIGHT.map((p) => ({ x: x + p.x * size * side, y: y + (p.y - 70) * size }));
 }
+
+/**
+ * An upright hand showing `count` fingers (1 index; 2 adds the middle; 3 the
+ * ring; 4 the little finger; 5 the thumb too), the rest folded into the palm.
+ * Used by the synthetic players that check signs through the tracking path.
+ */
+export function signHand(x: number, y: number, count: number, side: 1 | -1 = 1, size = 1): Landmarks {
+  const lm = uprightHand(x, y, side, size);
+  const wrist = lm[0];
+  const at = (a: Pt, b: Pt, k: number): Pt => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+  // Index, middle, ring, little: folded ones curl back past the knuckle towards the wrist.
+  for (let f = 1; f <= 4; f++) {
+    if (f <= count) continue;
+    const [mcp, pip, dip, tip] = FINGERS[f];
+    const base = lm[mcp];
+    lm[pip] = at(base, wrist, -0.16);
+    lm[dip] = at(base, wrist, 0.06);
+    lm[tip] = at(base, wrist, 0.24);
+  }
+  // The thumb stays out only for five; otherwise it lies across the palm.
+  if (count < 5) {
+    lm[3] = at(lm[2], lm[5], 0.6);
+    lm[4] = at(lm[5], lm[9], 0.5);
+    lm[4] = { x: lm[4].x, y: lm[4].y + 12 * size };
+  }
+  return lm;
+}

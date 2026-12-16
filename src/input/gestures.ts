@@ -1,0 +1,120 @@
+// Reading signs from a hand: how many fingers it holds up. Pure, from the same
+// 21 landmarks that draw the hand; nothing here sees a camera frame.
+import { FINGERS, handScale, palmCenter, type Landmarks } from './handGeometry.ts';
+import type { Pt } from '../game/types.ts';
+
+const dist = (a: Pt, b: Pt): number => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** Tuning for real hands. Check against Aswin's hands before changing. */
+export const SIGN = {
+  /** A finger is up when its tip is this much farther from the wrist than its middle joint. */
+  extend: 1.12,
+  /** The thumb is out when its tip is this far (in hand scales) from the index knuckle. */
+  thumbOut: 0.42,
+  /** Ticks a count must hold before it is read (0.4 s), so a hand on its way up says nothing. */
+  commitTicks: 24,
+  /** Only a hand raised above this line signs (world units): a palm held low to catch never does. */
+  skyY: 495,
+} as const;
+
+/** How many fingers this hand holds up, 0 to 5. */
+export function countFingers(lm: Landmarks): number {
+  const wrist = lm[0];
+  let n = 0;
+  for (let f = 1; f <= 4; f++) {
+    const [, pip, , tip] = FINGERS[f];
+    if (dist(wrist, lm[tip]) > dist(wrist, lm[pip]) * SIGN.extend) n++;
+  }
+  // The thumb is out when it is clear of the index knuckle and farther from the little finger than its own base.
+  const s = handScale(lm);
+  if (dist(lm[4], lm[5]) > s * SIGN.thumbOut && dist(lm[4], lm[17]) > dist(lm[2], lm[17])) n++;
+  return n;
+}
+
+/** The sign a count stands for. Four reads as an open hand: whether the thumb shows is unreliable. */
+export const signOf = (count: number): number => [0, 1, 2, 3, 5, 5][count] ?? 0;
+
+/**
+ * Turns hands into a steady sign. The highest raised hand is read; a count is
+ * taken once it has held for `commitTicks`, and it stays until a different one
+ * is shown (a player can lower the hand and Pip still remembers).
+ */
+export class SignReader {
+  value: number | null = null;
+  /** What the raised hand shows right now, and how far it is towards being read (0..1). */
+  showing = 0;
+  progress = 0;
+  /** Where the reading hand is, for the numeral drawn above it. */
+  at: Pt | null = null;
+  private held = 0;
+
+  reset(): void { this.value = null; this.showing = 0; this.progress = 0; this.at = null; this.held = 0; }
+
+  update(hands: { lm: Landmarks }[], skyY: number = SIGN.skyY): number | null {
+    let best: { lm: Landmarks; c: Pt } | null = null;
+    for (const h of hands) {
+      const c = palmCenter(h.lm);
+      if (c.y < skyY && (!best || c.y < best.c.y)) best = { lm: h.lm, c };
+    }
+    const n = best ? signOf(countFingers(best.lm)) : 0;
+    this.at = best ? { x: best.c.x, y: Math.min(...best.lm.map((p) => p.y)) } : null;
+    if (n && n === this.showing) this.held++;
+    else { this.showing = n; this.held = n ? 1 : 0; }
+    this.progress = n ? Math.min(1, this.held / SIGN.commitTicks) : 0;
+    if (n && this.held >= SIGN.commitTicks) this.value = n;
+    return this.value;
+  }
+}
+
+/** Tuning for drum strikes. Check against Aswin's hands before changing. */
+export const STRIKE = {
+  /** The palm must come down at least this fast, in hand lengths (wrist to middle knuckle) per second. */
+  minSpeed: 5.5,
+  /** The strike lands when the hand has slowed to this share of its top speed. */
+  settle: 0.45,
+  /** Where it lands must be within the drum's radius plus this many hand lengths. */
+  reach: 0.9,
+  /** Ticks before the same hand can strike again (0.3 s). */
+  refractory: 18,
+} as const;
+
+/**
+ * Turns hand movement into drum strikes: a palm that comes down fast and stops
+ * on or just above a drum strikes it once. Pure, from landmarks only.
+ */
+export class StrikeReader {
+  private track = new Map<number, { ys: number[]; peak: number; cool: number }>();
+
+  reset(): void { this.track.clear(); }
+
+  /** Returns the indices of the drums struck on this tick. */
+  update(hands: { id: number; lm: Landmarks }[], drums: { x: number; y: number; r: number }[], dt: number): number[] {
+    const out: number[] = [];
+    const live = new Set<number>();
+    for (const h of hands) {
+      live.add(h.id);
+      const c = palmCenter(h.lm), s = handScale(h.lm);
+      let tr = this.track.get(h.id);
+      if (!tr) { tr = { ys: [], peak: 0, cool: 0 }; this.track.set(h.id, tr); }
+      tr.ys.push(c.y);
+      if (tr.ys.length > 4) tr.ys.shift();
+      if (tr.cool > 0) tr.cool--;
+      // Downward speed over the last three ticks, in hand lengths per second.
+      const vy = tr.ys.length >= 4 ? (tr.ys[3] - tr.ys[0]) / (3 * dt) / s : 0;
+      if (vy <= 0) { tr.peak = 0; continue; }
+      if (vy > tr.peak) { tr.peak = vy; continue; }
+      if (tr.peak >= STRIKE.minSpeed && vy < tr.peak * STRIKE.settle) {
+        tr.peak = 0;
+        if (tr.cool > 0) continue;
+        let best = -1, bestD = Infinity;
+        drums.forEach((d, k) => {
+          const dd = Math.hypot(c.x - d.x, c.y - d.y);
+          if (dd <= d.r + STRIKE.reach * s && dd < bestD) { best = k; bestD = dd; }
+        });
+        if (best >= 0) { out.push(best); tr.cool = STRIKE.refractory; }
+      }
+    }
+    for (const id of [...this.track.keys()]) if (!live.has(id)) this.track.delete(id);
+    return out;
+  }
+}
