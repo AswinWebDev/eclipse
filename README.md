@@ -44,7 +44,7 @@ npm run start
 
 ## Live generation ("Another sky")
 
-After a rescue the player can pick one of seven constellations (Hand, Bell, Tide, Clock, Gate, Road, Drum) and a model writes a new law as an OpenUI Lang program. It streams into the picker, raw and rendered side by side, goes through the same gate as every chamber, and becomes the next world. **Road** and **Drum** ask the model for the two gestures beyond covering: a numbered-path law the player rewrites by holding up fingers, and a sound law played by striking drums; the model chooses the wording, the starting numeral and the board, and the gate proves the sky needs the gesture. This needs a model key on the server. Without one the game says so and plays labelled replays: seven programs recorded from a real model, unedited (see `REPLAYS` in [fixtures.ts](src/openui/fixtures.ts)).
+After a rescue the player can pick one of eight constellations (Hand, Bell, Tide, Clock, Gate, Road, Drum, and **Earth**, below) and a model writes a new law as an OpenUI Lang program. It streams into the picker, raw and rendered side by side, goes through the same gate as every chamber, and becomes the next world. **Road** and **Drum** ask the model for the two gestures beyond covering: a numbered-path law the player rewrites by holding up fingers, and a sound law played by striking drums; the model chooses the wording, the starting numeral and the board, and the gate proves the sky needs the gesture. This needs a model key on the server. Without one the game says so and plays labelled replays: eight programs recorded from a real model, unedited (Earth's with its Monid trail) (see `REPLAYS` in [fixtures.ts](src/openui/fixtures.ts)).
 
 1. Copy `.env.example` to `.env.local`.
 2. Set `VENICE_API_KEY` (or `ANTHROPIC_API_KEY`, or any OpenAI-compatible service; see the table).
@@ -72,6 +72,14 @@ That prints the raw model output, the time to first token, and whether the progr
 `ECLIPSE_PROVIDER=claude-cli` asks the Claude Code CLI on the same machine, with every tool and project setting switched off. It is for local development on a machine where `claude` is signed in; it is not for a public server.
 
 The Claude API request enables server-side refusal fallbacks (`fallbacks: "default"`). If the API rejects that parameter, the server asks once more without it.
+
+### Earth: the star listens through Monid
+
+The star has spent the whole game asking whether anyone is out there. Pick **Earth** and it listens: the server uses [Monid](https://monid.ai) to **discover** where people are talking about the sky ("posts from a subreddit"), picks the cheapest healthy endpoint (never over one cent; today the free `sft` Reddit endpoint), **inspects** how to call it, **runs** it on r/space, r/astronomy or r/spaceporn, and keeps only titles fit to show (no links, usernames or grim words). Each step streams to the picker as it happens, with its time and cost. The model then gets what was heard, chooses one item and the physics that answers it, and names it in an OpenUI component, `Source(title, where, via)`, the optional fourth argument of `Sky`. The gate accepts a `Source` only if it matches an item really heard, character for character, so a model can never invent one; OpenUI renders it under the law: *Heard on Earth "Voyager 1 Talking Again" · r/space · via Monid*.
+
+- Set `MONID_API_KEY` in `.env.local` (and restart the server). Without it Earth plays its labelled replay: one real listening run, recorded with its trail.
+- `npm run listen` listens once from the terminal and prints the trail and what was heard.
+- Code: [server/monid.ts](server/monid.ts) (the Monid client and `listenToEarth`), [server/api.ts](server/api.ts) (`trail` and `heard` events), [src/openui/validate.ts](src/openui/validate.ts) (the `heard` check), [src/ui/App.tsx](src/ui/App.tsx) (`Trail`). Tests against a local stand-in for Monid: [tests/monid.test.ts](tests/monid.test.ts).
 
 ### Choosing the Venice model
 
