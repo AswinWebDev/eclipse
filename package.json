@@ -16,6 +16,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "sky": "node scripts/try-sky.ts",
+    "listen": "node scripts/listen.ts",
     "audio": "node scripts/make-audio.ts"
   },
   "dependencies": {
