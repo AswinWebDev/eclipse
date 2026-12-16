@@ -43,6 +43,11 @@ export const REGIONS: Region[] = [
     sky: ['#02060f', '#071a33', '#0c2d4a'], haze: ['rgba(60,200,180,0.14)', 'rgba(90,80,205,0.16)'],
   },
   {
+    id: 'umbra', name: 'The Umbra', life: 'none',
+    lore: 'The shadow of the eclipse. No light reaches it, except what falls.',
+    sky: ['#010005', '#040312', '#08061a'], haze: ['rgba(70,40,120,0.10)', 'rgba(30,40,100,0.08)'],
+  },
+  {
     id: 'eclipse', name: 'The Eclipse', life: 'none',
     lore: 'The star itself.',
     sky: ['#050310', '#120a26', '#1a0d2e'], haze: ['rgba(125,40,95,0.18)', 'rgba(60,40,140,0.14)'],
@@ -58,12 +63,13 @@ const BY_CHAMBER: Record<string, string> = {
   clock: 'works', threshold: 'works',
   crossroads: 'roads', drum: 'roads',
   relay: 'rim', ascent: 'rim', leap: 'rim',
+  lantern: 'umbra',
   ending: 'eclipse',
 };
 
 /** A generated sky takes the region its kind of place belongs to. */
 const BY_BASE: Record<BaseLayout, string> = {
-  arch: 'reaches', bell: 'reaches', tide: 'gardens', clock: 'works', gate: 'works', cross: 'roads', drum: 'roads', collapse: 'eclipse',
+  arch: 'reaches', bell: 'reaches', tide: 'gardens', clock: 'works', gate: 'works', cross: 'roads', drum: 'roads', lamp: 'umbra', collapse: 'eclipse',
 };
 
 export function regionOf(chamberId: string | null, base: BaseLayout): Region {

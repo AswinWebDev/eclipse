@@ -14,6 +14,13 @@ function drumName(scene: SceneSpec, k: number): string {
   return ['first', 'second', 'third', 'fourth'][rank] ?? 'a';
 }
 
+/** "first", "second", "third": a ring of light by its place from the left of the screen. */
+function ringName(scene: SceneSpec, k: number): string {
+  const lamps = getLayout(scene.layoutId).lamps ?? [];
+  const rank = [...lamps].sort((a, b) => a.x - b.x).indexOf(lamps[k]);
+  return ['first', 'second', 'third', 'fourth'][rank] ?? 'a';
+}
+
 /** The law as it reads with its phrase covered or uncovered. */
 export function lawSentence(law: LawSpec, covered: boolean): string {
   const middle = covered ? law.phrase.replacement : law.phrase.text;
@@ -44,6 +51,11 @@ export function eventLine(ev: EngineEvent, scene: SceneSpec): string | null {
     case 'listen': return 'Your turn: play the same drums in the same order.';
     case 'echo_miss': return 'Not the same. The star plays its pattern again.';
     case 'echo_done': return 'You answered the star. The curtain of light opens.';
+    case 'star_catch': return 'You hold a falling star between your fingers.';
+    case 'star_slip': return 'The star slips through your fingers.';
+    case 'star_drop': return 'You let go. The star falls away.';
+    case 'lamp_lit': return `The star lights the ${ringName(scene, ev.v ?? 0)} ring, and the stone beside it.`;
+    case 'hop': return 'The astronaut hops on to the lit stone.';
     case 'path_enter': return 'The astronaut walks out on the path of stars.';
     case 'path_crumble': return 'The path gives way under the astronaut.';
     case 'fall': return 'The astronaut lets go and falls.';

@@ -9,10 +9,10 @@ import { getLayout, type LayoutDef } from '../game/layouts.ts';
 import { SIGNS, isSignEffect, numeralText, numeralValue } from '../game/effects.ts';
 import { regionOf } from '../game/regions.ts';
 import { Progress, parSeconds, rate } from './progress.ts';
-import { DT, W, H, clamp, hashString, rng, type Constellation, type EngineEvent, type PalmInput, type Pt } from '../game/types.ts';
+import { DT, W, H, clamp, hashString, rng, type Constellation, type EngineEvent, type PalmInput, type PinchInput, type Pt } from '../game/types.ts';
 import { CameraHands, HandRegistry } from '../input/camera.ts';
-import { handContains, offeredHand, palmCenter, palmContour, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
-import { SIGN, SignReader, StrikeReader } from '../input/gestures.ts';
+import { handContains, offeredHand, palmCenter, palmContour, pinchHand, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import { PinchReader, SIGN, SignReader, StrikeReader } from '../input/gestures.ts';
 import { PointerInput } from '../input/pointer.ts';
 import { CHAMBERS, REPLAYS } from '../openui/fixtures.ts';
 import { validateProgram, type AcceptedProgram, type ProgramResult } from '../openui/validate.ts';
@@ -126,6 +126,9 @@ export class Game {
   private pendingStrikes: number[] = [];
   /** The synthetic players' slap: which drum, and how far through the movement. */
   private simStrike: { drum: number; t: number } | null = null;
+  private pinchReader = new PinchReader();
+  /** Keyboard play in the dark: ticks until the pinch the A, S or D key set in a ring opens. */
+  private keyRelease = 0;
   /** Characters of the current program streamed into the Renderer so far, or null when it is all in. */
   private revealN: number | null = null;
   /** Chambers whose program has already been streamed this session; they appear at once after that. */
@@ -228,6 +231,43 @@ export class Game {
     if (k >= 0) this.strike(k);
   };
 
+  /**
+   * Keyboard play in the dark. F catches the falling star nearest the hand, or lets
+   * go of the one it holds; A, S and D carry a held star to the first, second or
+   * third ring from the left of the screen and let go of it there.
+   */
+  private keyPinch(key: string): void {
+    const e = this.engine, ptr = this.pointer;
+    if (!e || !ptr || this.wipe.phase !== 'none') return;
+    const holding = e.stars.some((st) => st.held === 0);
+    if (key === 'f') {
+      if (holding || ptr.pinched) { ptr.setPinch(false); return; }
+      let best: Pt | null = null, bd = Infinity;
+      for (const st of e.stars) {
+        if (st.held >= 0 || st.lamp >= 0 || st.slip > 0) continue;
+        const d = Math.hypot(st.x - ptr.palm.x, st.y - ptr.palm.y);
+        if (d < bd) { bd = d; best = st; }
+      }
+      if (best) ptr.place(best.x, best.y);
+      ptr.setPinch(true);
+      return;
+    }
+    if (!holding) return;
+    const lamps = e.layout.lamps ?? [];
+    const order = lamps.map((l, k) => ({ x: l.x, k })).sort((a, b) => a.x - b.x);
+    const pick = order['asd'.indexOf(key)];
+    if (!pick) return;
+    ptr.place(lamps[pick.k].x, lamps[pick.k].y);
+    this.keyRelease = 3;
+  }
+
+  /** Development: pinch at a point in the world, closed or open, as the pointer would. */
+  pinch(x: number, y: number, closed: boolean): void {
+    if (!this.pointer) return;
+    this.pointer.place(x, y);
+    this.pointer.setPinch(closed);
+  }
+
   /** Strike a drum. The engine hears it on the next tick. */
   strike(k: number): void {
     if (this.store.get().screen !== 'play' || this.wipe.phase !== 'none') return;
@@ -257,7 +297,10 @@ export class Game {
     else if (ev.key === 'l' || ev.key === 'L') this.store.set((s) => ({ oneHand: !s.oneHand, suggestOneHand: false }));
     else if (ev.key === 'k' || ev.key === 'K') this.toggleMap();
     else if (ev.key === 'Escape' && this.store.get().map) this.toggleMap(false);
-    else if (/^[asdASD]$/.test(ev.key) && this.engine?.layout.drums && this.store.get().screen === 'play') {
+    else if (/^[fasdFASD]$/.test(ev.key) && this.engine?.layout.lamps && this.store.get().screen === 'play' && this.store.get().inputMode === 'pointer') {
+      ev.preventDefault();
+      this.keyPinch(ev.key.toLowerCase());
+    } else if (/^[asdASD]$/.test(ev.key) && this.engine?.layout.drums && this.store.get().screen === 'play') {
       // A, S and D are the drums from left to right on the screen, whichever way the board faces.
       const drums = this.engine.layout.drums;
       const order = drums.map((d, k) => ({ x: d.x, k })).sort((a, b) => a.x - b.x);
@@ -433,6 +476,8 @@ export class Game {
    * or any free hand where there are drums to strike.
    */
   private isGesturing(h: Hand): boolean {
+    // In the dark every hand, the pointer's too, is a pinch and never a palm.
+    if (this.engine?.layout.lamps) return true;
     if (this.store.get().inputMode !== 'hands') return false;
     if (this.engine?.layout.drums) return true;
     return this.signWords().length > 0 && palmCenter(h.lm).y < SIGN.skyY;
@@ -574,6 +619,8 @@ export class Game {
     this.strikeReader.reset();
     this.pendingStrikes = [];
     this.simStrike = null;
+    this.pinchReader.reset();
+    this.keyRelease = 0;
     this.slots.clear();
     this.hint = -1;
     this.hintQueued = false;
@@ -586,6 +633,9 @@ export class Game {
       const sp = this.engine.layout.spawn;
       this.pointer.place(clamp(sp.x + (sp.mode === 'drift' ? 0 : this.engine.layout.dir * 240), 160, W - 160), 690);
       this.pointer.engaged = false;
+      // In the dark the pointer is a pinch, held closed while the button is down.
+      this.pointer.pinchMode = !!this.engine.layout.lamps;
+      this.pointer.setPinch(false);
     }
     if (this.auto) this.auto.bot = makeBot(acc.scene, true, st.flip);
     // The first time a chamber opens, its program streams into the OpenUI Renderer and the
@@ -721,7 +771,8 @@ export class Game {
     if (st.screen === 'title' || !e) return [];
     if (this.auto?.bot) return this.autoHands(e);
     if (st.inputMode === 'pointer' && this.pointer) {
-      this.pointer.update(e.layout.liftTop + 6);
+      // Where stars fall, the hand goes anywhere in the sky; elsewhere it stays below the law.
+      this.pointer.update(e.layout.lamps ? 0 : e.layout.liftTop + 6);
       return this.pointer.engaged ? [{ id: 0, lm: this.pointer.hand() }] : [];
     }
     if (st.inputMode === 'hands') return this.camera.hands().map((h) => ({ id: h.id, lm: h.lm }));
@@ -740,8 +791,10 @@ export class Game {
     const pts = f.palms[0]?.pts;
     const palmAt = pts ? { x: (pts[0].x + pts[pts.length - 1].x) / 2, y: pts[0].y } : null;
     const words = e.scene.laws.map((l) => l.phrase.id);
+    const pinch = f.pinches?.[0] ?? null;
     if (a.style === 'pointer') {
       if (palmAt && this.pointer) { this.pointer.place(palmAt.x, palmAt.y); out.push({ id: 0, lm: this.pointer.hand() }); }
+      else if (pinch && this.pointer) { this.pinch(pinch.x, pinch.y, pinch.closed); out.push({ id: 0, lm: this.pointer.hand() }); }
       if (!e.escapeLatched) for (const id of words) if (f.covered[id] != null && this.cover.get(id).covered !== (f.covered[id] === true)) this.cover.toggle(id);
       for (const n of Object.values(f.signs ?? {})) this.setSign(n);
       for (const k of f.strikes ?? []) this.strike(k);
@@ -775,13 +828,17 @@ export class Game {
       slap = offeredHand(d.x, y, e.layout.dir === 1 ? -1 : 1, size);
       if (t > 32) this.simStrike = null;
     }
+    // A pinch: thumb and index finger meet where the reference player's hand is.
+    const pinched = pinch ? pinchHand(pinch.x, pinch.y, pinch.closed, 1, size) : null;
     if (a.style === 'onehand') {
       // One hand does both jobs: dwell on the word until it locks, then go and catch.
       if (el && wordId && !e.escapeLatched) overWord(1, 1);
       else if (slap) out.push({ id: 1, lm: slap });
+      else if (pinched) out.push({ id: 1, lm: pinched });
       else if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
     } else {
       if (slap) out.push({ id: 1, lm: slap });
+      if (pinched) out.push({ id: 1, lm: pinched });
       if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
       if (want && el) overWord(2, -1);
     }
@@ -882,7 +939,20 @@ export class Game {
     }
     const strikes = this.pendingStrikes;
     this.pendingStrikes = [];
-    const events = e.step({ palms, covered: this.cover.covered(), signs: this.signs, strikes });
+    // In the dark, free hands pinch: a camera hand through the pinch reader, the pointer while its button is down.
+    let pinches: PinchInput[] = [];
+    if (e.layout.lamps) {
+      if (st.inputMode === 'hands') {
+        pinches = this.pinchReader.update(hands.filter((h) => !this.busy.has(h.id)))
+          .map((q) => ({ slot: this.slotFor(q.id, e), x: q.x, y: q.y, closed: q.closed }))
+          .filter((q) => q.slot >= 0);
+      } else if (st.inputMode === 'pointer' && this.pointer?.engaged) {
+        if (this.keyRelease > 0 && --this.keyRelease === 0) this.pointer.setPinch(false);
+        this.pointer.holding = e.stars.some((q) => q.held === 0);
+        pinches = [{ slot: 0, x: this.pointer.palm.x, y: this.pointer.palm.y, closed: this.pointer.readPinch() }];
+      }
+    }
+    const events = e.step({ palms, covered: this.cover.covered(), signs: this.signs, strikes, pinches });
     if (events.length) this.onEvents(events, e);
     this.updateCoach(e);
 
@@ -908,7 +978,7 @@ export class Game {
     }
     if (sameCue(cue, st.coach)) return;
     this.store.set({ coach: cue });
-    if (cue) this.say(cue.sign ? `${cue.text}.` : `${cue.text}: ${cue.y < 450 ? 'beside' : 'below'} the astronaut.`);
+    if (cue) this.say(cue.sign || cue.pinch ? `${cue.text}.` : `${cue.text}: ${cue.y < 450 ? 'beside' : 'below'} the astronaut.`);
   }
 
   /** Lets the story director speak, and clears a finished line. Runs in game time, so it also runs under `advance`. */
@@ -1089,6 +1159,10 @@ export class Game {
         case 'wave_kick': this.audio.play('bounce'); break;
         case 'echo_hit': this.audio.play('lock'); break;
         case 'echo_miss': this.audio.play('pass'); break;
+        case 'star_catch': this.audio.play('catch'); break;
+        case 'star_slip': case 'star_drop': this.audio.play('pass'); break;
+        case 'lamp_lit': this.audio.play('lamp'); this.audio.musicCue('catch'); break;
+        case 'hop': this.audio.play('step'); break;
         case 'bell': this.audio.play('bell'); break;
         case 'gate_open': this.audio.play('gate'); break;
         case 'bridge_start': this.audio.play('tick'); break;
@@ -1195,6 +1269,7 @@ export class Game {
       screen: st.screen, mode: st.inputMode, chamber: st.program?.chamber, title: st.program?.title, origin: st.program?.origin,
       tick: e?.tick, pilot: e ? { mode: e.pilot.mode, x: Math.round(e.pilot.x), y: Math.round(e.pilot.y), emote: e.pilot.emote } : null,
       won: e?.won, misses: e?.misses, flags: e?.flags, covered: this.cover.covered(), solved: st.solved,
+      lamps: e?.layout.lamps ? { lit: e.lampLit.filter(Boolean).length, held: e.stars.some((q) => q.held >= 0), falling: e.stars.filter((q) => q.held < 0 && q.lamp < 0).length } : undefined,
       targets: this.measureTargets().map((t) => ({ id: t.id, x: Math.round(t.rect.x), y: Math.round(t.rect.y), w: Math.round(t.rect.w), h: Math.round(t.rect.h) })),
       coach: st.coach, want: e?.want ?? null, suggestOneHand: st.suggestOneHand, oneHand: st.oneHand,
       hands: this.hands.length, interlude: st.interlude, gen: st.gen.status, fps: Math.round(this.fps), camera: st.camera, quality: this.renderer?.quality,

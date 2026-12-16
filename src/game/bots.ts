@@ -209,6 +209,48 @@ export function makeBot(scene: SceneSpec, useLaw = true, flip = false, skip: str
       };
     }
 
+    case 'hold_star': {
+      // Cover the word; pinch a falling star, carry it to the next dark ring in
+      // the order Pip walks, and let go there. Like a person, it aims a little
+      // below a star because the star falls while the hand travels.
+      const hand = { x: clamp(L.spawn.x + L.dir * 320, 200, 1400), y: 640 };
+      let closed = false, tries = 0, rest = 0;
+      const go = (tx: number, ty: number, speed: number): boolean => {
+        const dx = tx - hand.x, dy = ty - hand.y, d = Math.hypot(dx, dy);
+        if (d <= speed) { hand.x = tx; hand.y = ty; return true; }
+        hand.x += (dx / d) * speed;
+        hand.y += (dy / d) * speed;
+        return false;
+      };
+      return (e) => {
+        cover = true;
+        const lamps = L.lamps ?? [];
+        const held = e.stars.find((st) => st.held === 0);
+        if (rest > 0) { rest--; closed = false; }
+        else if (held) {
+          const ring = lamps[e.lampLit.findIndex((lit) => !lit)];
+          if (!ring) closed = false;
+          else if (go(ring.x, ring.y, 12)) { closed = false; rest = 12; }
+          else closed = true;
+        } else if (e.lampLit.some((lit) => !lit)) {
+          let best: { x: number; y: number } | null = null, bd = Infinity;
+          for (const st of e.stars) {
+            if (st.held >= 0 || st.lamp >= 0 || st.slip > 0 || st.y > H - 140) continue;
+            const d = Math.hypot(st.x - hand.x, st.y - hand.y);
+            if (d < bd) { bd = d; best = st; }
+          }
+          if (best) {
+            go(best.x, best.y + (bd / 13) * PHYS.starFall * DT, 13);
+            closed = Math.hypot(hand.x - best.x, hand.y - best.y) < 18;
+          } else closed = false;
+          // Closed for long with nothing in it (it slipped through): open, and try another.
+          if (closed && ++tries > 20) { rest = 16; tries = 0; }
+          if (!closed) tries = 0;
+        } else closed = false;
+        return { palms: [], covered: { [wordId]: useLaw && cover }, pinches: [{ slot: 0, x: hand.x, y: hand.y, closed }] };
+      };
+    }
+
     case 'escape':
       return (e) => {
         cover = e.tick > 20 && e.tick < 70;

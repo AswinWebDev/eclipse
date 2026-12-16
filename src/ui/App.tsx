@@ -126,7 +126,12 @@ function Caption({ s }: { s: UIState }): ReactNode {
   const hands = s.inputMode === 'hands';
   const counting = p.scene.laws.some((l) => l.effect === 'follow_sign');
   const drumming = p.scene.laws.some((l) => l.effect === 'sound_lifts');
-  const tip = drumming
+  const lighting = p.scene.laws.some((l) => l.effect === 'hold_star');
+  const tip = lighting
+    ? (hands
+      ? (s.oneHand ? `Hold a hand on ${law.phrase.text} to lock it, then pinch a falling star and let go of it in a ring.` : `Cover ${law.phrase.text} with one hand. With the other, pinch a falling star and let go of it in a ring.`)
+      : `Click ${law.phrase.text}, then drag a falling star into a ring (or press F, then A, S or D).`)
+    : drumming
     ? (hands
       ? (s.oneHand ? `Hold a hand on ${law.phrase.text} to lock it, then slap a drum with a flat hand.` : `Cover ${law.phrase.text} with one hand. Slap a drum with the other, palm flat.`)
       : `Click ${law.phrase.text}, then click a drum (or press A, S, D).`)

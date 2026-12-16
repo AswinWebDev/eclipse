@@ -15,6 +15,8 @@ export interface Platform {
   alight?: boolean;
   /** Where the astronaut waits when there is nowhere to walk yet. */
   waitX?: number;
+  /** A stone in the dark: it holds only once the ring that lights it has a star in it. */
+  dark?: boolean;
 }
 
 export type Anchor =
@@ -35,7 +37,10 @@ export interface StarPath { id: string; n: number; a: PathEnd; b: PathEnd; c: Pt
 /** A drum of starlight floating in the open. */
 export interface Drum { x: number; y: number; r: number }
 
-export type BaseLayout = 'arch' | 'bell' | 'tide' | 'clock' | 'gate' | 'cross' | 'drum' | 'collapse';
+/** A ring in the dark where a held star can be set. It lights the stone named beside it. */
+export interface Lamp { x: number; y: number; stone: string }
+
+export type BaseLayout = 'arch' | 'bell' | 'tide' | 'clock' | 'gate' | 'cross' | 'drum' | 'lamp' | 'collapse';
 
 export interface LayoutDef {
   id: LayoutId;
@@ -59,6 +64,10 @@ export interface LayoutDef {
   drums?: Drum[];
   /** On this ledge the star drums a pattern, and the gate opens when it is played back. */
   echo?: { platformId: string; pattern: number[] };
+  /** Rings where a held star lights a dark stone, in the order the astronaut needs them. */
+  lamps?: Lamp[];
+  /** Where stars fall: from y0 down, anywhere between x0 and x1. */
+  shower?: { x0: number; x1: number; y0: number };
   /** A clock-hand bridge that sweeps around a pivot. */
   bridge?: { px: number; py: number; half: number; omega: number; theta0: number; tol: number };
   gate?: { x: number };
@@ -173,6 +182,27 @@ const BASES: Record<BaseLayout, Omit<LayoutDef, 'id' | 'mirrored'>> = {
     gate: { x: 1490 },
     sun: { x: 760, y: 210, r: 78 },
   },
+  // The lantern. In the shadow of the eclipse nothing is lit: three stepping stones
+  // lie in the dark between Pip's shore and the far one, and stars fall past them.
+  // Pinch a falling star, carry it, and let go of it in the ring beside a stone:
+  // the stone lights and holds, and Pip hops on to it. Hands hold nothing here.
+  lamp: {
+    base: 'lamp', dir: 1, lawSide: 'left',
+    spawn: { x: 200, y: 560, mode: 'stand', platformId: 'shore', facing: 1 },
+    platforms: [
+      { id: 'shore', x0: 60, x1: 360, y: 560, edge: 'right' },
+      // Each stone a hop from the last: 80 across, up or down by no more than 80.
+      { id: 'stone_a', x0: 440, x1: 600, y: 610, edge: 'right', dark: true },
+      { id: 'stone_b', x0: 680, x1: 840, y: 540, edge: 'right', dark: true },
+      { id: 'stone_c', x0: 920, x1: 1080, y: 600, edge: 'right', dark: true },
+      { id: 'far', x0: 1160, x1: 1560, y: 520, edge: 'left' },
+    ],
+    anchors: { far_shore: { kind: 'ledge', platformId: 'far', standX: 1420 } },
+    liftTop: H, tideX: 60,
+    lamps: [{ x: 520, y: 455, stone: 'stone_a' }, { x: 760, y: 390, stone: 'stone_b' }, { x: 1000, y: 445, stone: 'stone_c' }],
+    shower: { x0: 430, x1: 1330, y0: 220 },
+    sun: { x: 1330, y: 250, r: 70 },
+  },
   // The ending. The sky folds inward and the only way out is through the palm.
   collapse: {
     base: 'collapse', dir: -1, lawSide: 'left',
@@ -192,6 +222,7 @@ const VARIANTS: Record<LayoutId, { base: BaseLayout; mirrored: boolean }> = {
   gate_east: { base: 'gate', mirrored: false }, gate_west: { base: 'gate', mirrored: true },
   cross_east: { base: 'cross', mirrored: false }, cross_west: { base: 'cross', mirrored: true },
   drum_east: { base: 'drum', mirrored: false }, drum_west: { base: 'drum', mirrored: true },
+  lamp_east: { base: 'lamp', mirrored: false }, lamp_west: { base: 'lamp', mirrored: true },
   collapse: { base: 'collapse', mirrored: false },
 };
 
@@ -218,6 +249,8 @@ function mirror(def: Omit<LayoutDef, 'id' | 'mirrored'>): Omit<LayoutDef, 'id' |
     tideX: -def.tideX,
     beam: def.beam && { ...def.beam, x0: mx(def.beam.x1), x1: mx(def.beam.x0) },
     drums: def.drums?.map((d) => ({ ...d, x: mx(d.x) })),
+    lamps: def.lamps?.map((l) => ({ ...l, x: mx(l.x) })),
+    shower: def.shower && { ...def.shower, x0: mx(def.shower.x1), x1: mx(def.shower.x0) },
     paths: def.paths?.map((q) => ({
       ...q, a: { ...q.a, x: mx(q.a.x) }, b: { ...q.b, x: mx(q.b.x) }, c: { ...q.c, x: mx(q.c.x) },
     })),
@@ -289,6 +322,19 @@ export const COMPOUNDS: Compound[] = [
 export function findCompound(layoutId: LayoutId, effects: EffectId[], goal: GoalType): Compound | null {
   if (effects.length !== 2 || effects[0] === effects[1]) return null;
   return COMPOUNDS.find((c) => c.goal === goal && c.layouts.includes(layoutId) && effects.every((e) => c.effects.includes(e))) ?? null;
+}
+
+/**
+ * Single-law skies that only authored chambers may use: mechanics the model is
+ * not offered yet. Proven like every other combination.
+ */
+export const SOLOS: { effect: EffectId; goal: GoalType; layouts: LayoutId[] }[] = [
+  // Pinch a falling star and set it in a ring to light a stone.
+  { effect: 'hold_star', goal: 'light_way', layouts: ['lamp_east', 'lamp_west'] },
+];
+
+export function findSolo(layoutId: LayoutId, effect: EffectId, goal: GoalType): (typeof SOLOS)[number] | null {
+  return SOLOS.find((c) => c.effect === effect && c.goal === goal && c.layouts.includes(layoutId)) ?? null;
 }
 
 /** The authored combination for the ending. Never offered to the model. */

@@ -5,7 +5,7 @@ import { CHAMBERS } from '../src/openui/fixtures.ts';
 import { validateProgram } from '../src/openui/validate.ts';
 import { palmContour, uprightHand } from '../src/input/handGeometry.ts';
 import { surfaceY } from '../src/game/engine.ts';
-import { COACH_DELAY, ONE_HAND_DELAY, SIGN_DELAY, coachCue, looksOneHanded, sameCue } from '../src/app/coach.ts';
+import { COACH_DELAY, LAMP_DELAY, ONE_HAND_DELAY, SIGN_DELAY, coachCue, looksOneHanded, sameCue } from '../src/app/coach.ts';
 import type { EngineEvent, InputFrame, PalmInput, SceneSpec } from '../src/game/types.ts';
 
 const sceneOf = (id: string): SceneSpec => {
@@ -136,6 +136,16 @@ describe('the guide is always a place the astronaut accepts', () => {
           expect(e.want).toBeNull();
           const cue = coachCue(e, { holding: false, oneHand: false, locked: false });
           expect(cue?.drum).toBe(true);
+          return;
+        }
+        if (scene.laws[0].effect === 'hold_star') {
+          // In the dark a star is wanted in a ring, never a palm; the guide is a pinching hand at the ring Pip needs first.
+          expect(e.want).toBeNull();
+          expect(e.waitLamp).toBeGreaterThan(LAMP_DELAY);
+          const cue = coachCue(e, { holding: false, oneHand: false, locked: false });
+          expect(cue?.pinch).toBe(true);
+          expect(cue!.x).toBe(e.layout.lamps![0].x);
+          expect(cue!.text).toMatch(/^Cover NEVER first/);
           return;
         }
         if (scene.laws[0].effect === 'follow_sign') {

@@ -29,13 +29,15 @@ const RECORDED: Partial<Record<SoundName, { file: string; db: number; max?: numb
   drum1: { file: 'drum_mid', db: -19 },
   drum2: { file: 'drum_high', db: -19 },
   stardrum: { file: 'drum_star', db: -18 },
+  catch: { file: 'star_catch', db: -24 },
+  lamp: { file: 'lamp_light', db: -23 },
 };
 const synthOnly = typeof location !== 'undefined' && new URLSearchParams(location.search).has('synth');
 
 export type SoundName =
   | 'whistle' | 'inhale' | 'exhale' | 'thump' | 'suit' | 'bounce' | 'bell' | 'rewind' | 'step'
   | 'gate' | 'clack' | 'portal' | 'win' | 'pass' | 'tick' | 'lock' | 'vanish'
-  | 'drum0' | 'drum1' | 'drum2' | 'stardrum';
+  | 'drum0' | 'drum1' | 'drum2' | 'stardrum' | 'catch' | 'lamp';
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -308,6 +310,9 @@ export class AudioEngine {
       case 'drum1': this.tone('sine', 205, 100, 0.42, 0.42); this.noise(1700, 400, 0.05, 0.12, 1, 0, 0.1); break;
       case 'drum2': this.tone('sine', 270, 140, 0.36, 0.4); this.noise(2100, 500, 0.05, 0.12, 1, 0, 0.1); break;
       case 'stardrum': this.tone('sine', 82, 40, 1.4, 0.55); this.tone('triangle', 164, 80, 0.8, 0.08); this.noise(600, 120, 0.3, 0.1, 0.8, 0, 0.3); break;
+      // A star caught between finger and thumb: a small glassy pluck. Set in a ring: a warm bloom.
+      case 'catch': this.tone('sine', 1568, 1760, 0.18, 0.06); this.tone('triangle', 2349, 2349, 0.12, 0.03, 0.03); break;
+      case 'lamp': for (const [f, dl] of [[392, 0], [587.3, 0.08], [784, 0.16]] as const) this.tone('sine', f, f * 1.003, 1.4, 0.05, dl, 0.25); this.noise(1200, 3000, 1.2, 0.02, 2, 0, 0.6); break;
       case 'lock': this.tone('triangle', 880, 880, 0.05, 0.06); this.tone('triangle', 1320, 1320, 0.08, 0.06, 0.06); break;
       case 'vanish': this.tone('sine', 660, 1980, 0.9, 0.07, 0, 0.2); this.noise(3000, 8000, 0.9, 0.03, 2.5, 0, 0.5); break;
     }

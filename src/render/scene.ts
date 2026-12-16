@@ -9,7 +9,7 @@ import { edgeX, inBeam, outward, pathPoint, type LayoutDef, type Platform } from
 import { H, W, clamp, hashString, rng, type EngineEvent, type Pt } from '../game/types.ts';
 import type { Rect } from '../game/cover.ts';
 import type { Region } from '../game/regions.ts';
-import { offeredHand, palmContour, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
+import { offeredHand, palmContour, pinchHand, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
 import { HAND_STYLES, HandPainter, type HandStyle } from './hand.ts';
 import { PilotPainter } from './pilot.ts';
 
@@ -36,7 +36,7 @@ export interface View {
   hint: number;
   lost: boolean;
   /** Where a hand is wanted: a faint palm is drawn there, its landing edge at (x, y). With `sign`, a raised hand instead. */
-  guide: { x: number; y: number; side: 1 | -1; sign?: boolean; drum?: boolean } | null;
+  guide: { x: number; y: number; side: 1 | -1; sign?: boolean; drum?: boolean; pinch?: boolean } | null;
   /** 0..1 darkening for the closing title. */
   credits: number;
   seed: number;
@@ -72,6 +72,8 @@ export class SceneRenderer {
   private drumFlash: number[] = [];
   /** Which drum the star is calling on, and how fresh the call is, for the beam drawn from the sun. */
   private callAt: { k: number; a: number } | null = null;
+  /** How lit each ring of the lantern is, 0..1: it rises over a second when a star is set in it. */
+  private lampGlow: number[] = [];
   private fold = 0;
   private leakT = 0;
   private lastEngine: Engine | null = null;
@@ -171,6 +173,27 @@ export class SceneRenderer {
         case 'echo_hit':
           this.sunPulse = 0.7;
           break;
+        case 'star_catch':
+          this.spawn({ x, y, vx: 0, vy: 0, life: 0, max: 0.45, size: 10, color: '#fff1c8', kind: 'ring', g: 0 });
+          for (let i = 0; i < 7; i++) this.spawn({ x, y, vx: (r() - 0.5) * 160, vy: (r() - 0.5) * 160, life: 0, max: 0.35, size: 1.5, color: '#fff1c8', kind: 'spark', g: 0 });
+          break;
+        case 'star_slip':
+          for (let i = 0; i < 3; i++) this.spawn({ x, y, vx: 0, vy: 0, life: -i * 0.08, max: 0.6, size: 8 + i * 6, color: '#aab0ff', kind: 'ring', g: 0 });
+          break;
+        case 'star_drop':
+          for (let i = 0; i < 5; i++) this.spawn({ x, y, vx: (r() - 0.5) * 90, vy: r() * 60, life: 0, max: 0.4, size: 1.4, color: '#d9d4f2', kind: 'spark', g: 120 });
+          break;
+        case 'lamp_lit':
+          this.sunPulse = 0.8;
+          for (let i = 0; i < 3; i++) this.spawn({ x, y, vx: 0, vy: 0, life: -i * 0.12, max: 0.9, size: 22 + i * 16, color: GOLD, kind: 'ring', g: 0 });
+          for (let i = 0; i < 18; i++) {
+            const a = r() * 6.28, sp = 50 + r() * 170;
+            this.spawn({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0, max: 0.6 + r() * 0.5, size: 1.4 + r() * 1.6, color: r() < 0.6 ? GOLD : '#ffffff', kind: 'dot', g: 40 });
+          }
+          break;
+        case 'hop':
+          for (let i = 0; i < 5; i++) this.spawn({ x, y, vx: (r() - 0.5) * 120, vy: -r() * 50, life: 0, max: 0.35, size: 1.6, color: '#ffe2a0', kind: 'spark', g: 200 });
+          break;
         case 'echo_done':
           this.sunPulse = 1;
           for (let i = 0; i < 4; i++) this.spawn({ x: engine.layout.sun.x, y: engine.layout.sun.y, vx: 0, vy: 0, life: -i * 0.15, max: 1.2, size: engine.layout.sun.r + 10 + i * 14, color: GOLD, kind: 'ring', g: 0 });
@@ -213,6 +236,7 @@ export class SceneRenderer {
       this.particles = [];
       this.rewindGhosts = [];
       this.bellSwing = 0; this.bellVel = 0;
+      this.lampGlow = e?.lampLit.map((lit) => (lit ? 1 : 0)) ?? [];
       if (e) this.pilot.reset(e.pilot.x, e.pilot.y);
     }
     const L = e?.layout ?? null;
@@ -435,7 +459,9 @@ export class SceneRenderer {
     if (L.debris) this.drawDebris(c, L, t, v);
     if (L.beam) this.drawBeam(c, L, t);
     if (L.paths) this.drawPaths(c, L, e, t, v);
-    for (const p of L.platforms) this.drawLedge(c, p, L);
+    // Stones in the dark are drawn with their rings.
+    for (const p of L.platforms) if (!p.dark) this.drawLedge(c, p, L);
+    if (L.lamps) this.drawLamps(c, L, e, t, v);
     if (L.drums) this.drawDrums(c, L, e, t, v);
     if (L.base === 'arch' || L.base === 'bell') this.drawArch(c, L.platforms[0]);
     if (L.bridge && e.bridge) this.drawBridge(c, L, e, t);
@@ -580,7 +606,127 @@ export class SceneRenderer {
     return g;
   }
 
-  private drawLedge(c: CanvasRenderingContext2D, p: Platform, L: LayoutDef): void {
+  /**
+   * The lantern's stones and rings. An unlit stone is a faint shape in the dark;
+   * a star set in its ring pours warm light down on it and it becomes a ledge
+   * like any other. A thread of dots ties each ring to its stone.
+   */
+  private drawLamps(c: CanvasRenderingContext2D, L: LayoutDef, e: Engine, t: number, v: View): void {
+    const lamps = L.lamps!, dt = Math.max(0, v.dt);
+    const tw = v.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(t * 2.2);
+    lamps.forEach((l, k) => {
+      const g = (this.lampGlow[k] = clamp((this.lampGlow[k] ?? 0) + (e.lampLit[k] ? dt * 1.4 : -dt * 3), 0, 1));
+      const plat = L.platforms.find((q) => q.id === l.stone);
+      c.save();
+      // The pool of light, from the ring down over the stone.
+      if (g > 0.01 && plat) {
+        const cx = l.x, cy = (l.y + plat.y) / 2 + 20, rad = 250;
+        const pool = c.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        pool.addColorStop(0, `rgba(255,214,140,${0.2 * g})`);
+        pool.addColorStop(0.55, `rgba(255,190,120,${0.07 * g})`);
+        pool.addColorStop(1, 'rgba(255,190,120,0)');
+        c.globalCompositeOperation = 'lighter';
+        c.fillStyle = pool;
+        c.beginPath(); c.arc(cx, cy, rad, 0, 6.2832); c.fill();
+        c.globalCompositeOperation = 'source-over';
+      }
+      // The stone: dark until lit, then a ledge like any other.
+      if (plat) {
+        if (g < 1) {
+          c.globalAlpha = 1 - g;
+          this.drawLedge(c, plat, L, false);
+        }
+        if (g > 0) {
+          c.globalAlpha = g;
+          this.drawLedge(c, plat, L);
+        }
+        c.globalAlpha = 1;
+        // A thread of dots from the ring to its stone.
+        c.fillStyle = g > 0.5 ? `rgba(246,199,104,${0.35 * g})` : `rgba(190,180,255,${0.18 + 0.1 * tw})`;
+        const sx = clamp(l.x, plat.x0 + 20, plat.x1 - 20);
+        for (let i = 1; i < 6; i++) {
+          const u = i / 6;
+          c.beginPath(); c.arc(l.x + (sx - l.x) * u, l.y + 30 + (plat.y - 8 - l.y - 30) * u, 1.5, 0, 6.2832); c.fill();
+        }
+      }
+      // The ring: dashed and waiting, or holding its star.
+      c.lineWidth = 2.2;
+      if (g < 1) {
+        c.globalAlpha = 1 - g;
+        c.strokeStyle = `rgba(214,206,255,${0.4 + 0.25 * tw})`;
+        c.setLineDash([5, 7]);
+        c.lineDashOffset = v.reducedMotion ? 0 : -t * 14;
+        c.beginPath(); c.arc(l.x, l.y, 26, 0, 6.2832); c.stroke();
+        c.setLineDash([]);
+        c.globalAlpha = 1;
+      }
+      if (g > 0) {
+        c.globalAlpha = g;
+        c.strokeStyle = GOLD;
+        c.beginPath(); c.arc(l.x, l.y, 26, 0, 6.2832); c.stroke();
+        this.drawSparkle(c, l.x, l.y, 11 + tw * 2, 1, t + k);
+        c.globalAlpha = 1;
+      }
+      c.restore();
+    });
+  }
+
+  /** A four-pointed star of light with a soft halo. */
+  private drawSparkle(c: CanvasRenderingContext2D, x: number, y: number, r: number, a: number, t: number): void {
+    c.save();
+    c.globalAlpha *= a;
+    const halo = c.createRadialGradient(x, y, 0, x, y, r * 3.2);
+    halo.addColorStop(0, 'rgba(255,236,190,0.75)');
+    halo.addColorStop(0.35, 'rgba(255,214,140,0.25)');
+    halo.addColorStop(1, 'rgba(255,214,140,0)');
+    c.fillStyle = halo;
+    c.beginPath(); c.arc(x, y, r * 3.2, 0, 6.2832); c.fill();
+    c.translate(x, y);
+    c.rotate(Math.sin(t * 0.7) * 0.2);
+    c.fillStyle = '#fff6dc';
+    c.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const rr = i % 2 === 0 ? r : r * 0.28;
+      const ang = (i / 8) * 6.2832 - Math.PI / 2;
+      if (i) c.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr); else c.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+    }
+    c.closePath();
+    c.fill();
+    c.restore();
+  }
+
+  /** Stars falling through the dark, and the one a pinch holds, with the light it carries. */
+  private drawStars(c: CanvasRenderingContext2D, e: Engine, t: number, still: boolean): void {
+    const y0 = e.layout.shower?.y0 ?? 0;
+    for (const st of e.stars) {
+      if (st.lamp >= 0) continue;
+      if (st.held >= 0) {
+        c.save();
+        c.globalCompositeOperation = 'lighter';
+        const lg = c.createRadialGradient(st.x, st.y, 0, st.x, st.y, 130);
+        lg.addColorStop(0, 'rgba(255,214,140,0.22)');
+        lg.addColorStop(1, 'rgba(255,214,140,0)');
+        c.fillStyle = lg;
+        c.beginPath(); c.arc(st.x, st.y, 130, 0, 6.2832); c.fill();
+        c.restore();
+        this.drawSparkle(c, st.x, st.y, 13 + (still ? 0 : Math.sin(t * 9) * 1.4), 1, t + st.ph);
+        continue;
+      }
+      // Fade in below the law, and flicker while it cannot be caught.
+      const a = clamp((st.y - y0) / 60, 0, 1) * (st.slip > 0 ? 0.45 + 0.25 * Math.sin(t * 30) : 1);
+      if (a <= 0.01) continue;
+      c.save();
+      c.globalAlpha = a * 0.35;
+      c.strokeStyle = '#ffe9b8';
+      c.lineWidth = 2;
+      c.lineCap = 'round';
+      c.beginPath(); c.moveTo(st.x, st.y - 8); c.lineTo(st.x, st.y - 34); c.stroke();
+      c.restore();
+      this.drawSparkle(c, st.x, st.y, 8 + (still ? 0 : Math.sin(t * 3 + st.ph) * 0.9), a, t + st.ph);
+    }
+  }
+
+  private drawLedge(c: CanvasRenderingContext2D, p: Platform, L: LayoutDef, lit = true): void {
     const r = rng(hashString(p.id + L.id));
     const x0 = p.x0 <= 0 ? -40 : p.x0, x1 = p.x1 >= W ? W + 40 : p.x1;
     const w = x1 - x0, depth = clamp(w * 0.28, 46, 120);
@@ -594,6 +740,18 @@ export class SceneRenderer {
       c.lineTo(x1 - u * w, p.y + 10 + edge * depth * (0.55 + r() * 0.45));
     }
     c.closePath();
+    if (!lit) {
+      // A stone nobody can see yet: barely there, with a cold dashed edge.
+      c.fillStyle = 'rgba(10,8,30,0.85)';
+      c.fill();
+      c.save();
+      c.strokeStyle = 'rgba(170,160,240,0.3)';
+      c.lineWidth = 1.6;
+      c.setLineDash([6, 8]);
+      c.stroke();
+      c.restore();
+      return;
+    }
     c.fillStyle = this.stone(c, p.y, p.y + depth);
     c.fill();
     // Thin warm light along the top.
@@ -1067,6 +1225,7 @@ export class SceneRenderer {
     }
     if (e) this.drawPalmMarks(c, e, t);
     if (v.sign) this.drawSignRing(c, v.sign, t);
+    if (e?.layout.lamps) this.drawStars(c, e, t, v.reducedMotion);
 
     // Astronaut.
     if (e) {
@@ -1145,8 +1304,21 @@ export class SceneRenderer {
   }
 
   /** A faint open hand whose landing edge sits where a palm is wanted, and a dotted drop line to it. */
-  private drawGuide(c: CanvasRenderingContext2D, g: { x: number; y: number; side: 1 | -1; sign?: boolean; drum?: boolean }, e: Engine | null, t: number, k: number, still: boolean): void {
+  private drawGuide(c: CanvasRenderingContext2D, g: { x: number; y: number; side: 1 | -1; sign?: boolean; drum?: boolean; pinch?: boolean }, e: Engine | null, t: number, k: number, still: boolean): void {
     const size = 1.3;
+    if (g.pinch) {
+      // A hand at the ring, pinching and letting go: bring a star here and open your fingers.
+      const closed = still ? true : Math.floor(t / 0.8) % 2 === 0;
+      const pulse = still ? 0.5 : 0.5 + 0.5 * Math.sin(t * 2.6);
+      this.hands.draw(c, pinchHand(g.x, g.y, closed, g.side, 1.05), { ...HAND_STYLES.guide, rimWidth: 3, alpha: (0.45 + 0.3 * pulse) * this.guideA }, k, t);
+      c.save();
+      c.globalAlpha = (0.5 + 0.4 * pulse) * this.guideA;
+      c.strokeStyle = GOLD;
+      c.lineWidth = 3;
+      c.beginPath(); c.arc(g.x, g.y, 34 + pulse * 6, 0, 6.2832); c.stroke();
+      c.restore();
+      return;
+    }
     if (g.drum) {
       // A flat hand coming down on the drum, again and again.
       const u = still ? 0.5 : (t * 0.9) % 1;

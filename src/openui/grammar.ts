@@ -12,6 +12,7 @@ export const GOAL_TEXT: Record<GoalType, string> = {
   pass_gate: 'Pass through the gate.',
   reach_island: 'Guide the astronaut to the far island.',
   answer_star: 'Climb to the star and answer its drum.',
+  light_way: 'Light the stones across the dark.',
   escape: 'Leave this world.',
 };
 
@@ -54,6 +55,12 @@ export const GRAMMAR: Record<EffectId, GrammarGroup[]> = {
     prefixes: ['SOUND ', 'MUSIC ', 'THE DRUM '],
     phrases: ['NEVER', 'NO LONGER'],
     suffixes: [' MOVES YOU.', ' LIFTS YOU.', ' CARRIES YOU.'],
+  }],
+  // Covering the phrase lets a pinch hold a falling star. Authored only, for now.
+  hold_star: [{
+    prefixes: ['YOU CAN ', 'YOUR HAND CAN ', 'A HAND CAN '],
+    phrases: ['NEVER', 'NOT', 'NO LONGER'],
+    suffixes: [' HOLD A STAR.', ' CATCH A STAR.', ' CARRY LIGHT.'],
   }],
   // Authored only. The one deliberate exception to "covering deletes".
   escape: [{

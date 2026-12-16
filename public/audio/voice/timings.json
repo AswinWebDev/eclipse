@@ -460,6 +460,101 @@
    5.42
   ]
  },
+ "lantern_start": {
+  "text": "It's so dark here. I can't even see my boots.",
+  "starts": [
+   0.08,
+   0.38,
+   0.74,
+   1.16,
+   2.08,
+   2.2,
+   2.38,
+   2.66,
+   2.84,
+   3.08
+  ]
+ },
+ "lantern_ask": {
+  "text": "Those falling stars... could you catch one? Pinch it and bring it to a stone.",
+  "starts": [
+   0.12,
+   0.48,
+   1.04,
+   2.54,
+   2.68,
+   2.82,
+   3.16,
+   4.22,
+   4.5,
+   4.86,
+   5.06,
+   5.24,
+   5.36,
+   5.5,
+   5.64
+  ]
+ },
+ "lantern_slip": {
+  "text": "It slipped right through. \"Never hold a star\"? Cover that word!",
+  "starts": [
+   1.06,
+   1.26,
+   1.66,
+   1.9,
+   2.241,
+   3.74,
+   4.08,
+   4.36,
+   5.78,
+   6.16,
+   6.44
+  ]
+ },
+ "lantern_lit": {
+  "text": "Ooh, it's warm! There's a stone there!",
+  "starts": [
+   0.68,
+   1.1,
+   1.48,
+   3.04,
+   3.26,
+   3.46,
+   3.9
+  ]
+ },
+ "lantern_more": {
+  "text": "Keep them coming. I can almost see the other side.",
+  "starts": [
+   0.1,
+   0.28,
+   0.46,
+   1.48,
+   1.56,
+   1.82,
+   2.32,
+   2.5,
+   2.62,
+   2.86
+  ]
+ },
+ "lantern_win": {
+  "text": "You carried light for me. Through the dark. Nobody's ever done that.",
+  "starts": [
+   0.2,
+   0.38,
+   0.78,
+   1.08,
+   1.26,
+   2.44,
+   2.64,
+   2.76,
+   4.54,
+   5.1,
+   5.38,
+   5.6
+  ]
+ },
  "relay_start": {
   "text": "Two laws at once. You'll need both hands, partner.",
   "starts": [

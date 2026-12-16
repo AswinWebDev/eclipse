@@ -118,3 +118,47 @@ export class StrikeReader {
     return out;
   }
 }
+
+/** Tuning for pinches. Check against Aswin's hands before changing. */
+export const PINCH = {
+  /** Thumb tip and index tip closer than this (in hand scales) close the pinch... */
+  close: 0.33,
+  /** ...and farther apart than this open it again, so a pinch never flickers. */
+  open: 0.5,
+} as const;
+
+/** How far apart the thumb tip and the index tip are, in hand scales. */
+export const pinchGap = (lm: Landmarks): number => dist(lm[4], lm[8]) / handScale(lm);
+
+/** Where a pinch holds what it holds: between the thumb tip and the index tip. */
+export function pinchPoint(lm: Landmarks): Pt {
+  return { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 };
+}
+
+/**
+ * Turns hands into pinches: for each hand, the point between thumb and index
+ * finger and whether they are pressed together, with hysteresis so a pinch held
+ * through jittery tracking stays closed. Pure, from landmarks only.
+ */
+export class PinchReader {
+  private closed = new Map<number, boolean>();
+
+  reset(): void { this.closed.clear(); }
+
+  update(hands: { id: number; lm: Landmarks }[]): { id: number; x: number; y: number; closed: boolean }[] {
+    const out: { id: number; x: number; y: number; closed: boolean }[] = [];
+    const live = new Set<number>();
+    for (const h of hands) {
+      live.add(h.id);
+      const gap = pinchGap(h.lm);
+      let c = this.closed.get(h.id) ?? false;
+      if (c && gap > PINCH.open) c = false;
+      else if (!c && gap < PINCH.close) c = true;
+      this.closed.set(h.id, c);
+      const p = pinchPoint(h.lm);
+      out.push({ id: h.id, x: p.x, y: p.y, closed: c });
+    }
+    for (const id of [...this.closed.keys()]) if (!live.has(id)) this.closed.delete(id);
+    return out;
+  }
+}

@@ -1,6 +1,6 @@
 // Fixed-step 2D simulation. Pure and deterministic: the same scene and the same
 // input frames always produce the same world. No DOM, no randomness, no time source.
-import { DT, H, W, clamp, type EngineEvent, type EngineEventType, type InputFrame, type Pt, type SceneSpec } from './types.ts';
+import { DT, H, W, clamp, type EngineEvent, type EngineEventType, type InputFrame, type PinchInput, type Pt, type SceneSpec } from './types.ts';
 import { PHYS, baseFlags, computeFlags, type WorldFlags } from './effects.ts';
 import { edgeX, getLayout, inBeam, outward, pathPoint, pathTangent, type Drum, type LayoutDef, type Platform, type StarPath } from './layouts.ts';
 
@@ -20,7 +20,21 @@ export interface Palm { slot: number; pts: Pt[]; x0: number; x1: number; cx: num
 export type PilotMode = 'drift' | 'air' | 'palm' | 'ground' | 'step' | 'path' | 'hang' | 'rewind' | 'exit' | 'gone';
 export type Emote = 'none' | 'brace' | 'wave' | 'salute' | 'look' | 'knock';
 
-interface StepMove { x0: number; y0: number; t: number; dur: number; to: 'palm' | 'ground'; slot: number; rel: number; platformId: string; tx: number; ty: number }
+interface StepMove { x0: number; y0: number; t: number; dur: number; to: 'palm' | 'ground'; slot: number; rel: number; platformId: string; tx: number; ty: number; arc?: number }
+
+/** A star falling through the dark, held in a pinch, or set in a ring. */
+export interface FallingStar {
+  id: number;
+  x: number; y: number; vy: number;
+  /** The pinch slot holding it, or -1. */
+  held: number;
+  /** The ring it is set in, or -1. */
+  lamp: number;
+  /** Ticks before it can be caught again, after slipping or being let go. */
+  slip: number;
+  age: number;
+  ph: number;
+}
 
 export interface Pilot {
   /** Feet position. */
@@ -115,6 +129,17 @@ export class Engine {
   echo: { phase: 'idle' | 'call' | 'listen' | 'done'; t: number; got: number; calls: number } | null = null;
   /** Ticks the astronaut has waited on a ledge below the crown without being thrown. */
   waitDrum = 0;
+  /** Stars in the dark: falling, held or set in a ring. */
+  stars: FallingStar[] = [];
+  /** Which rings hold a star, by index into the layout's lamps. A lit ring stays lit. */
+  lampLit: boolean[] = [];
+  /** Ticks the astronaut has stood at the edge of the light with no lit stone ahead. */
+  waitLamp = 0;
+  private hopT = 0;
+  private starCount = 0;
+  /** For each pinch slot: ticks it has been closed, and ticks it has been open or gone. */
+  private pinchT = [0, 0];
+  private openT = [99, 99];
 
   constructor(scene: SceneSpec, opts: { flip?: boolean } = {}) {
     this.scene = scene;
@@ -132,6 +157,11 @@ export class Engine {
     this.flags = computeFlags(scene.laws, {});
     for (const q of this.layout.paths ?? []) this.pathGlow[q.id] = this.flags.sign === q.n ? 1 : 0;
     if (this.layout.echo) this.echo = { phase: 'idle', t: 0, got: 0, calls: 0 };
+    if (this.layout.lamps) {
+      this.lampLit = this.layout.lamps.map(() => false);
+      // The shower is already falling when the world opens.
+      for (let i = 0; i < 8; i++) this.spawnStar(i * PHYS.starEvery);
+    }
   }
 
   // ---- public step -------------------------------------------------------
@@ -149,6 +179,7 @@ export class Engine {
     this.updateGate();
     this.updatePaths();
     this.updateDrums(input.strikes ?? []);
+    this.updateStars(input.pinches ?? []);
     this.updatePortal();
     this.updatePilot();
     return this.events;
@@ -296,6 +327,94 @@ export class Engine {
     if (s.t > 60 * 9) { s.phase = 'call'; s.t = -20; s.got = 0; }
   }
 
+  /** Whether this platform can be stood on: a dark stone only once its ring holds a star. */
+  stoneLit(platformId: string): boolean {
+    const k = this.layout.lamps?.findIndex((l) => l.stone === platformId) ?? -1;
+    return k < 0 || this.lampLit[k] === true;
+  }
+
+  private spawnStar(age: number): void {
+    const sh = this.layout.shower;
+    if (!sh) return;
+    const n = this.starCount++;
+    // Spread evenly across the shower, never in a pattern a player would notice.
+    const u = (n * 0.6180339887 + 0.31) % 1;
+    this.stars.push({ id: n, x: sh.x0 + u * (sh.x1 - sh.x0), y: sh.y0 + age * PHYS.starFall * DT, vy: PHYS.starFall, held: -1, lamp: -1, slip: 0, age, ph: n * 1.7 });
+  }
+
+  /** Stars fall; a pinch that closes on one holds it while the law allows; letting go in a ring lights a stone. */
+  private updateStars(pinches: PinchInput[]): void {
+    const L = this.layout, lamps = L.lamps;
+    if (!lamps || !L.shower) return;
+    if (this.tick % PHYS.starEvery === 0) this.spawnStar(0);
+    const bySlot: (PinchInput | null)[] = [null, null];
+    for (const q of pinches) if (q.slot === 0 || q.slot === 1) bySlot[q.slot] = q;
+    for (const slot of [0, 1]) {
+      if (bySlot[slot]?.closed) { this.pinchT[slot]++; this.openT[slot] = 0; } else { this.pinchT[slot] = 0; this.openT[slot]++; }
+    }
+    for (const st of this.stars) {
+      if (st.lamp >= 0) continue;
+      if (st.held >= 0) {
+        // The law changed while it was held: it slips out of the fingers.
+        if (!this.flags.starsHeld) { this.letGo(st, 'star_slip'); continue; }
+        const q = bySlot[st.held];
+        if (q) { st.x = q.x; st.y = q.y; }
+        if (this.openT[st.held] >= PHYS.releaseTicks) this.release(st);
+        continue;
+      }
+      st.age++;
+      if (st.slip > 0) st.slip--;
+      st.vy += (PHYS.starFall - st.vy) * 0.05;
+      st.y += st.vy * DT;
+      st.x += Math.cos(st.age * 0.03 + st.ph) * PHYS.starSway * 0.03;
+    }
+    // A pinch that has just closed beside a free star catches it, or, while the law stands, feels it slip through.
+    for (const slot of [0, 1]) {
+      const q = bySlot[slot];
+      if (!q?.closed || this.pinchT[slot] > PHYS.catchTicks || this.stars.some((st) => st.held === slot)) continue;
+      let best: FallingStar | null = null, bd: number = PHYS.catchReach;
+      for (const st of this.stars) {
+        if (st.held >= 0 || st.lamp >= 0 || st.slip > 0) continue;
+        const d = Math.hypot(st.x - q.x, st.y - q.y);
+        if (d <= bd) { bd = d; best = st; }
+      }
+      if (!best) continue;
+      if (!this.flags.starsHeld) {
+        best.slip = 45;
+        this.emit('star_slip', { x: best.x, y: best.y, slot });
+        continue;
+      }
+      best.held = slot;
+      best.x = q.x; best.y = q.y;
+      this.emit('star_catch', { x: best.x, y: best.y, slot });
+    }
+    this.stars = this.stars.filter((st) => st.lamp >= 0 || st.held >= 0 || st.y < H + 40);
+  }
+
+  /** A held star is let go: into the nearest unlit ring if it is close enough, else it falls again. */
+  private release(st: FallingStar): void {
+    const lamps = this.layout.lamps ?? [];
+    let k = -1, bd: number = PHYS.lampReach;
+    lamps.forEach((l, i) => {
+      const d = Math.hypot(l.x - st.x, l.y - st.y);
+      if (!this.lampLit[i] && d <= bd) { bd = d; k = i; }
+    });
+    if (k < 0) { this.letGo(st, 'star_drop'); return; }
+    st.held = -1;
+    st.lamp = k;
+    st.x = lamps[k].x; st.y = lamps[k].y;
+    this.lampLit[k] = true;
+    this.emit('lamp_lit', { v: k, x: st.x, y: st.y, id: lamps[k].stone });
+  }
+
+  private letGo(st: FallingStar, type: 'star_slip' | 'star_drop'): void {
+    const slot = st.held;
+    st.held = -1;
+    st.vy = 0;
+    st.slip = 30;
+    this.emit(type, { x: st.x, y: st.y, slot });
+  }
+
   private updatePortal(): void {
     const p = this.portal;
     if (!this.escapeLatched) return;
@@ -314,7 +433,8 @@ export class Engine {
   // ---- astronaut ---------------------------------------------------------
 
   private spans(): Span[] {
-    const out: Span[] = this.layout.platforms.map((p) => ({ id: p.id, x0: p.x0, x1: p.x1, y: p.y }));
+    // A stone in the dark is only there once it is lit.
+    const out: Span[] = this.layout.platforms.filter((p) => !p.dark || this.stoneLit(p.id)).map((p) => ({ id: p.id, x0: p.x0, x1: p.x1, y: p.y }));
     const b = this.layout.bridge;
     if (b && this.bridge?.level) out.push({ id: 'bridge', x0: b.px - b.half, x1: b.px + b.half, y: b.py });
     return out;
@@ -650,6 +770,7 @@ export class Engine {
     }
 
     if (L.paths && this.pathGround()) return;
+    if (L.lamps && this.lampGround()) return;
 
     const target = this.walkTarget();
     const goal = L.anchors[this.scene.goal.anchorId];
@@ -760,6 +881,60 @@ export class Engine {
     return true;
   }
 
+  /**
+   * On a shore or a stone in the dark: walk to the edge of the light and hop to the
+   * next stone once it is lit, or wait there looking out. Returns false on the goal
+   * ledge, where the ordinary walk to the goal takes over.
+   */
+  private lampGround(): boolean {
+    const p = this.pilot, L = this.layout;
+    const goal = L.anchors[this.scene.goal.anchorId];
+    if (goal?.kind === 'ledge' && goal.platformId === p.platformId) { this.waitLamp = 0; return false; }
+    const cur = this.platform(p.platformId);
+    if (!cur) return false;
+    const d = L.dir;
+    const far = d > 0 ? cur.x1 : cur.x0;
+    // The next solid stone ahead, near enough to hop to.
+    let next: Span | null = null, best = Infinity;
+    for (const s of this.spans()) {
+      if (s.id === cur.id) continue;
+      const gap = ((d > 0 ? s.x0 : s.x1) - far) * d;
+      if (gap < -2 || gap > PHYS.hopGap || Math.abs(s.y - cur.y) > PHYS.hopRise) continue;
+      if (gap < best) { best = gap; next = s; }
+    }
+    const stand = far - d * 24;
+    if (Math.abs(stand - p.x) > 1.5) {
+      p.facing = stand > p.x ? 1 : -1;
+      p.x += Math.sign(stand - p.x) * Math.min(Math.abs(stand - p.x), PHYS.walkSpeed * DT);
+      p.walking = true;
+      if (p.emote !== 'none') this.setEmote('none');
+      if (p.modeT % 17 === 0) this.emit('footstep');
+      this.hopT = 0;
+      return true;
+    }
+    p.walking = false;
+    p.x = stand;
+    p.facing = d;
+    if (next) {
+      this.waitLamp = 0;
+      if (++this.hopT >= 16) {
+        this.hopT = 0;
+        p.step = {
+          x0: p.x, y0: p.y, t: 0, dur: PHYS.hopTicks, to: 'ground', slot: -1, rel: 0, platformId: next.id,
+          tx: (d > 0 ? next.x0 : next.x1) + d * 28, ty: next.y, arc: PHYS.hopArc,
+        };
+        this.setMode('step');
+        this.setEmote('none');
+        this.emit('hop', { id: next.id });
+      }
+      return true;
+    }
+    this.hopT = 0;
+    this.waitLamp++;
+    if (p.emote !== 'brace' || p.emoteT > 30) this.setEmote('look');
+    return true;
+  }
+
   private pilotPath(): void {
     const p = this.pilot, s = p.path, L = this.layout;
     const q = s ? L.paths?.find((r) => r.id === s.id) : undefined;
@@ -804,7 +979,7 @@ export class Engine {
     const u = Math.min(1, s.t / s.dur);
     const e = u * u * (3 - 2 * u);
     p.x = s.x0 + (s.tx - s.x0) * e;
-    p.y = s.y0 + (s.ty - s.y0) * e - Math.sin(Math.PI * u) * 22;
+    p.y = s.y0 + (s.ty - s.y0) * e - Math.sin(Math.PI * u) * (s.arc ?? 22);
     p.walking = true;
     if (u < 1) return;
     p.step = null;

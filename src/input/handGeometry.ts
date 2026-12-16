@@ -176,3 +176,20 @@ export function signHand(x: number, y: number, count: number, side: 1 | -1 = 1, 
   }
   return lm;
 }
+
+/**
+ * An upright hand pinching (thumb tip and index tip pressed together, the other
+ * fingers open) or about to pinch, placed so the point between thumb and index
+ * tip is at (x, y). Used for the pointer in a chamber of falling stars, for the
+ * guide, and by the synthetic players that check pinches through the tracking path.
+ */
+export function pinchHand(x: number, y: number, closed: boolean, side: 1 | -1 = 1, size = 1): Landmarks {
+  const local = UPRIGHT.map((p) => ({ x: p.x, y: p.y - 70 }));
+  if (closed) {
+    // The thumb comes up and the index finger curls down to meet it.
+    local[2] = { x: -70, y: 8 }; local[3] = { x: -86, y: -32 }; local[4] = { x: -92, y: -86 };
+    local[6] = { x: -50, y: -100 }; local[7] = { x: -74, y: -116 }; local[8] = { x: -90, y: -94 };
+  }
+  const mx = (local[4].x + local[8].x) / 2, my = (local[4].y + local[8].y) / 2;
+  return local.map((p) => ({ x: x + (p.x - mx) * size * side, y: y + (p.y - my) * size }));
+}

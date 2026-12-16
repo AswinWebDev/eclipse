@@ -15,6 +15,8 @@ export interface CoachCue {
   sign?: boolean;
   /** A drum is wanted: the guide is a flat hand above it, (x, y) its skin. */
   drum?: boolean;
+  /** A star is wanted in a ring: the guide is a pinching hand at the ring, (x, y) its centre. */
+  pinch?: boolean;
 }
 
 /** The astronaut waits this many ticks (1.25 s) before the game shows where a hand should go. */
@@ -23,6 +25,8 @@ export const COACH_DELAY = 75;
 export const SIGN_DELAY = 180;
 /** Standing below the crown this long (4 s) without a drum that throws her. */
 export const DRUM_DELAY = 240;
+/** Standing at the edge of the light this long (3.5 s) with no lit stone ahead. */
+export const LAMP_DELAY = 210;
 /** A single hand that has held the word this long with nowhere to land is probably the only hand. */
 export const ONE_HAND_DELAY = 300;
 
@@ -53,6 +57,21 @@ export function coachCue(e: Engine, s: CoachInput & { pointer?: boolean }): Coac
       return { x: d.x, y: d.y, side: d.x >= W / 2 ? 1 : -1, text, drum: true };
     }
   }
+  const lamps = e.layout.lamps;
+  if (lamps && !e.won && e.waitLamp >= LAMP_DELAY) {
+    // The ring Pip needs next, in the order she walks.
+    const ring = lamps[e.lampLit.findIndex((lit) => !lit)];
+    if (ring) {
+      const word = e.scene.laws[0]?.phrase.text ?? 'the word';
+      const holding = e.stars.some((st) => st.held >= 0);
+      const text = !e.flags.starsHeld
+        ? (s.pointer ? `Click ${word} first, then drag a falling star to this ring` : `Cover ${word} first, then pinch a falling star`)
+        : holding
+          ? (s.pointer ? 'Let go of the star inside this ring' : 'Open your fingers inside this ring')
+          : (s.pointer ? 'Press on a falling star and drag it to this ring, or press F' : 'Pinch a falling star and bring it to this ring');
+      return { x: ring.x, y: ring.y, side: ring.x >= W / 2 ? 1 : -1, text, pinch: true };
+    }
+  }
   if (s.pointer) return null;
   const w = e.want;
   if (!w || e.won || w.ticks < COACH_DELAY) return null;
@@ -73,4 +92,4 @@ export function looksOneHanded(e: Engine, s: CoachInput & { maxHands: number }):
 }
 
 export const sameCue = (a: CoachCue | null, b: CoachCue | null): boolean =>
-  a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.side === b.side && a.text === b.text && !!a.sign === !!b.sign && !!a.drum === !!b.drum);
+  a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.side === b.side && a.text === b.text && !!a.sign === !!b.sign && !!a.drum === !!b.drum && !!a.pinch === !!b.pinch);

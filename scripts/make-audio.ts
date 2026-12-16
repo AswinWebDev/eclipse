@@ -54,6 +54,9 @@ export const AUDIO: Record<string, Sfx | Track> = {
   drum_mid: { kind: 'sfx', text: 'One slap of an open palm on a medium hand drum, round warm tone with a faint glassy shimmer, dry and close.', seconds: 0.7, influence: 0.6 },
   drum_high: { kind: 'sfx', text: 'One slap of an open palm on a small high hand drum, bright tight tone with a faint glassy shimmer, dry and close.', seconds: 0.6, influence: 0.6 },
   drum_star: { kind: 'sfx', text: 'One enormous distant drum beat from a giant star, deep soft cosmic boom with a long airy reverberating tail.', seconds: 2.0, influence: 0.5 },
+  // The lantern: a star caught between finger and thumb, and set in a ring of light.
+  star_catch: { kind: 'sfx', text: 'A tiny falling star caught between finger and thumb: one small delicate glassy pluck with a faint crystalline sparkle, close and dry.', seconds: 0.6, influence: 0.6 },
+  lamp_light: { kind: 'sfx', text: 'A small star set into a lantern blooms into warm light: a soft rising glassy chime with a gentle airy swell, calm and magical.', seconds: 1.6, influence: 0.5 },
 
   // Music. One bed for the journey and one for the ending and credits.
   journey: {

@@ -63,6 +63,14 @@ export const LINES: Line[] = [
   L('drum_wrong', 'Hmm. Not quite. Listen again.'),
   L('drum_win', '[softly] Four hundred days... and it was a song. You answered it.'),
 
+  // The lantern: in the shadow of the eclipse, the only light is what falls.
+  L('lantern_start', "[whispers] It's so dark here. I can't even see my boots."),
+  L('lantern_ask', 'Those falling stars... [hopeful] could you catch one? Pinch it and bring it to a stone.'),
+  L('lantern_slip', '[sighs] It slipped right through. "Never hold a star"? Cover that word!'),
+  L('lantern_lit', "[gasps] Ooh, it's warm! There's a stone there!"),
+  L('lantern_more', 'Keep them coming. I can almost see the other side.'),
+  L('lantern_win', "[softly] You carried light for me. Through the dark. Nobody's ever done that."),
+
   // Two laws at once.
   L('relay_start', "Two laws at once. You'll need both hands, partner."),
   L('relay_win', 'Teamwork!'),

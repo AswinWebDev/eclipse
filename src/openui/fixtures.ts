@@ -88,6 +88,15 @@ liftLaw = Law("lift", "EVERYTHING ", butYou, " DRIFTS UPWARD.", "float_pilot")
 butYou = EclipseWord("all_but_you", "BUT YOU", "")
 shelf = Goal("reach_shelf", "west_shelf")`,
   },
+  // A third new gesture, in the shadow before the eclipse: pinch a falling star and
+  // let go of it in a ring, and the dark stone beside the ring lights and holds.
+  {
+    id: 'lantern', title: 'The lantern',
+    source: `root = Sky("lamp_east", [starLaw], across)
+starLaw = Law("lantern", "YOU CAN ", never, " HOLD A STAR.", "hold_star")
+never = EclipseWord("never_hold", "NEVER", "")
+across = Goal("light_way", "far_shore")`,
+  },
   {
     id: 'ending', title: 'The ending', finale: true,
     source: `root = Sky("collapse", [lastLaw], way)

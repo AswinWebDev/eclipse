@@ -22,6 +22,8 @@ interface Pending { id: string; at: number; prio: number; until: number }
 
 /** Story lines (a chamber's opening, its rescue, the ending) wait their turn; chatter expires. */
 const STORY = 2, REACT = 1, CHATTER = 0;
+/** Lines that ask the player to do something: once Pip is safe they would only confuse, so a rescue drops them. */
+const ASKS = new Set(['catch_hint', 'catch_carry', 'crossroads_mute', 'drum_call', 'drum_listen', 'lantern_ask', 'any_wait']);
 
 export class StoryDirector {
   private chamber: string | null = null;
@@ -58,6 +60,7 @@ export class StoryDirector {
     }
     else if (chamber === 'ending') { this.push('ending_start', at, STORY, 30); this.push('ending_answer', at + 0.1, STORY, 30); }
     else if (chamber === 'crossroads') { this.push('crossroads_start', at, STORY, 20); this.push('crossroads_mute', at + 0.1, STORY, 30); }
+    else if (chamber === 'lantern') { this.push('lantern_start', at, STORY, 20); this.push('lantern_ask', at + 0.1, STORY, 30); }
     else this.push(`${chamber}_start`, at, STORY, 20);
   }
 
@@ -88,6 +91,8 @@ export class StoryDirector {
       case 'listen': if (c === 'drum') this.push('drum_listen', t, STORY, 10); break;
       case 'echo_miss': if (c === 'drum') this.push('drum_wrong', t + 0.2, REACT, 4); break;
       case 'sign': if (c === 'crossroads') this.push('crossroads_sign', t + 0.3, REACT, 3); break;
+      case 'star_slip': if (c === 'lantern') this.push('lantern_slip', t + 0.2, REACT, 4); break;
+      case 'lamp_lit': if (c === 'lantern') this.push(this.said.has('lantern_lit') ? 'lantern_more' : 'lantern_lit', t + 0.2, REACT, 4); break;
       case 'alight': if (c === 'crossroads' && ev.id === 'nook') this.push('crossroads_dead', t + 0.3, REACT, 4); break;
       case 'float_on': if (c === 'tide') this.push('tide_float', t + 0.3, REACT, 3); break;
       case 'bridge_lock': if (c === 'clock') this.push('clock_lock', t, REACT, 2); break;
@@ -97,7 +102,7 @@ export class StoryDirector {
       case 'bell': case 'win': {
         // A chamber's rescue line belongs to the story; a generated sky has none.
         const ch = this.chamber;
-        if (ch && ch !== 'ending') { this.dropChatter(); this.push(`${ch}_win`, t + 0.3, STORY, 10); }
+        if (ch && ch !== 'ending') { this.dropChatter(); this.queue = this.queue.filter((p) => !ASKS.has(p.id)); this.push(`${ch}_win`, t + 0.3, STORY, 10); }
         break;
       }
     }

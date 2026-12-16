@@ -7,10 +7,10 @@ export const H = 900;
 /** Fixed physics step, 60 Hz. */
 export const DT = 1 / 60;
 
-export const EFFECT_IDS = ['solid_palm', 'bounce_palm', 'float_pilot', 'move_bridge', 'admit_pilot', 'follow_sign', 'sound_lifts', 'escape'] as const;
+export const EFFECT_IDS = ['solid_palm', 'bounce_palm', 'float_pilot', 'move_bridge', 'admit_pilot', 'follow_sign', 'sound_lifts', 'hold_star', 'escape'] as const;
 export type EffectId = (typeof EFFECT_IDS)[number];
 
-export const GOAL_TYPES = ['reach_arch', 'ring_bell', 'reach_shelf', 'cross_bridge', 'pass_gate', 'reach_island', 'answer_star', 'escape'] as const;
+export const GOAL_TYPES = ['reach_arch', 'ring_bell', 'reach_shelf', 'cross_bridge', 'pass_gate', 'reach_island', 'answer_star', 'light_way', 'escape'] as const;
 export type GoalType = (typeof GOAL_TYPES)[number];
 
 export const LAYOUT_IDS = [
@@ -21,6 +21,7 @@ export const LAYOUT_IDS = [
   'gate_east', 'gate_west',
   'cross_east', 'cross_west',
   'drum_east', 'drum_west',
+  'lamp_east', 'lamp_west',
   'collapse',
 ] as const;
 export type LayoutId = (typeof LAYOUT_IDS)[number];
@@ -46,7 +47,12 @@ export interface InputFrame {
   signs?: Record<string, number>;
   /** Drums struck on this tick, by index into the layout's drums. */
   strikes?: number[];
+  /** Pinches: where thumb meets finger on each hand (or would), and whether they are closed. */
+  pinches?: PinchInput[];
 }
+
+/** One hand's pinch, in world units. `slot` keeps a held star with the same hand from tick to tick. */
+export interface PinchInput { slot: number; x: number; y: number; closed: boolean }
 
 export type EngineEventType =
   | 'fall' | 'land' | 'fallthrough' | 'slip' | 'bounce' | 'miss' | 'rewind_done'
@@ -56,6 +62,7 @@ export type EngineEventType =
   | 'gate_open' | 'gate_close' | 'gate_latch' | 'gate_bump'
   | 'sign' | 'path_enter' | 'path_crumble'
   | 'strike' | 'wave_kick' | 'wave_feel' | 'call' | 'listen' | 'echo_hit' | 'echo_miss' | 'echo_done'
+  | 'star_catch' | 'star_slip' | 'star_drop' | 'lamp_lit' | 'hop'
   | 'escape_latch' | 'portal' | 'salute' | 'vanish';
 
 export interface EngineEvent { type: EngineEventType; tick: number; x?: number; y?: number; slot?: number; id?: string; v?: number }

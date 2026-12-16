@@ -20,6 +20,8 @@ export interface WorldFlags {
   sign: number;
   /** A drum's ring of sound throws the astronaut. */
   soundMoves: boolean;
+  /** A pinch can hold a falling star. */
+  starsHeld: boolean;
 }
 
 export interface EffectDef {
@@ -79,6 +81,12 @@ export const EFFECTS: Record<EffectId, EffectDef> = {
     covered: 'A drum\'s ring of sound throws the astronaut away from the drum.',
     apply: (f, c) => { f.soundMoves = c; },
   },
+  hold_star: {
+    id: 'hold_star', title: 'Held star', latches: false,
+    uncovered: 'Falling stars slip through any fingers that pinch them.',
+    covered: 'A pinch holds a falling star; let go of it in a ring and it lights the dark stone below.',
+    apply: (f, c) => { f.starsHeld = c; },
+  },
   escape: {
     id: 'escape', title: 'Escape', latches: true,
     uncovered: 'No portal.',
@@ -88,7 +96,7 @@ export const EFFECTS: Record<EffectId, EffectDef> = {
 };
 
 export function baseFlags(): WorldFlags {
-  return { palmSolid: true, palmBouncy: false, pilotFloats: false, bridgeMoves: false, gateOpen: false, escape: false, sign: 0, soundMoves: false };
+  return { palmSolid: true, palmBouncy: false, pilotFloats: false, bridgeMoves: false, gateOpen: false, escape: false, sign: 0, soundMoves: false, starsHeld: false };
 }
 
 /** The signs a hand can make that a law can read. Four is left out: it depends on the thumb. */
@@ -144,4 +152,20 @@ export const PHYS = {
   waveKick: 700,
   /** Ticks between the star's beats when it drums its pattern. */
   beat: 36,
+  /** Falling stars: how fast they fall, how often a new one appears, and how they sway. */
+  starFall: 62,
+  starEvery: 84,
+  starSway: 16,
+  /** A pinch that closes within this distance of a falling star catches it, if it closed in the last `catchTicks`. */
+  catchReach: 58,
+  catchTicks: 14,
+  /** A star let go within this distance of an unlit ring is set in it. */
+  lampReach: 104,
+  /** A held star is let go once its pinch has been open (or gone) this long, so a flicker never drops it. */
+  releaseTicks: 4,
+  /** Hops between stepping stones: the widest gap, the greatest change of height, how long and how high. */
+  hopGap: 96,
+  hopRise: 90,
+  hopTicks: 30,
+  hopArc: 44,
 } as const;
