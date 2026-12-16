@@ -9,7 +9,7 @@ import { getLayout, type LayoutDef } from '../game/layouts.ts';
 import { SIGNS, isSignEffect, numeralText, numeralValue } from '../game/effects.ts';
 import { regionOf } from '../game/regions.ts';
 import { Progress, parSeconds, rate } from './progress.ts';
-import { DT, W, H, clamp, hashString, rng, type Constellation, type EngineEvent, type PalmInput, type PinchInput, type Pt } from '../game/types.ts';
+import { DT, W, H, LISTENING, clamp, hashString, rng, type Constellation, type EngineEvent, type PalmInput, type PinchInput, type Pt } from '../game/types.ts';
 import { CameraHands, HandRegistry } from '../input/camera.ts';
 import { handContains, offeredHand, palmCenter, palmContour, pinchHand, signHand, uprightHand, type Landmarks } from '../input/handGeometry.ts';
 import { PinchReader, SIGN, SignReader, StrikeReader } from '../input/gestures.ts';
@@ -532,19 +532,32 @@ export class Game {
     // A replay is never described as a model at work.
     this.say(source === 'live' ? 'Writing the law.' : 'Replaying a stored law.');
     const campaignIds = this.chambers.flatMap((c) => [...c.ids.laws, ...c.ids.words]);
+    // Earth: the star listens through Monid first, and the model writes from what it heard.
+    const listen = constellation === LISTENING;
+    let trail: UIState['gen']['trail'] = [], heard: UIState['gen']['heard'] = [];
     try {
       let text = '';
       let provider = 'checked-in replay', model = '';
       let ms = 0;
       if (source === 'live') {
-        const out = await streamSky({ constellation, seed, previousIds: this.usedIds, inject: this.inject ?? undefined }, abort.signal, (full) => patch({ text: full }));
+        const out = await streamSky({ constellation, seed, previousIds: this.usedIds, listen, inject: this.inject ?? undefined }, abort.signal, (full) => patch({ text: full }), {
+          trail: (step) => { trail = [...trail, step]; patch({ trail }); this.say(`Monid ${step.kind}: ${step.text}.`); },
+          heard: (items) => { heard = items; patch({ heard }); },
+        });
         text = out.text; provider = out.meta.provider; model = out.meta.model; ms = out.meta.ms;
         // Injected faults are never presented as live model output.
         if (provider === 'fault injection') { label = 'Test'; patch({ label }); }
       } else {
         const stored = source === 'last' ? this.lastSky() : null;
-        const src = stored?.source ?? REPLAYS.find((r) => r.constellation === constellation)?.source ?? '';
+        const replay = REPLAYS.find((r) => r.constellation === constellation);
+        const src = stored?.source ?? replay?.source ?? '';
         if (stored) provider = 'your last live sky';
+        // A recorded listening run replays its Monid trail and what was heard, as they happened.
+        if (!stored && replay?.trail) {
+          for (const step of replay.trail) { if (requestId !== this.genSeq) return; trail = [...trail, step]; patch({ trail }); await this.wait(0.45); }
+          heard = replay.heard ?? [];
+          patch({ heard });
+        }
         // Replays stream too, so the candidate view behaves the same way.
         for (let i = 0; i < src.length && requestId === this.genSeq; i += 4) {
           text = src.slice(0, i + 4);
@@ -554,14 +567,14 @@ export class Game {
       }
       if (requestId !== this.genSeq) return;
       patch({ status: 'checking', text, provider, model, ms });
-      const result = validateProgram(text, { previousIds: source === 'live' ? this.usedIds : campaignIds });
+      const result = validateProgram(text, { previousIds: source === 'live' ? this.usedIds : campaignIds, heard: heard.length ? heard : undefined });
       if (!result.ok) {
         patch({ status: 'failed', errors: [`Rejected at the ${result.stage} check.`, ...result.errors] });
         this.say('This sky was not accepted. The current world is unchanged.');
         return;
       }
-      patch({ status: 'accepted' });
-      this.say('Accepted. The sky is turning.');
+      patch({ status: 'accepted', chosen: result.heard ?? null });
+      this.say(result.heard ? `Accepted. Written from what the star heard on Earth: ${result.heard.title}.` : 'Accepted. The sky is turning.');
       if (source === 'live' && label === 'Live') {
         this.usedIds.push(...result.ids.laws, ...result.ids.words);
         try { localStorage.setItem(LAST_SKY_KEY, JSON.stringify({ source: result.source, constellation })); } catch { /* storage is optional */ }
@@ -572,7 +585,7 @@ export class Game {
       if (cur && cur.chamber >= 0) this.resumeChamber = cur.chamber + (this.store.get().solved.includes(CHAMBERS[cur.chamber].id) ? 1 : 0);
       // World and law are swapped together, at a tick boundary, under the eclipse.
       this.transition(() => {
-        this.load(result, { origin: label, title: `Another sky: ${constellation}`, chamber: -1, provider, model, constellation, seed });
+        this.load(result, { origin: label, title: result.heard ? 'Another sky: heard on Earth' : `Another sky: ${constellation}`, chamber: -1, provider, model, constellation, seed });
         this.store.set({ picker: false });
       });
     } catch (err) {

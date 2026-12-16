@@ -29,6 +29,8 @@ const CONSTELLATION_ART: Record<Constellation, { name: string; hint: string; pts
   gate: { name: 'Gate', hint: 'what opens', pts: [[14, 54], [14, 24], [30, 8], [46, 24], [46, 54], [30, 34]], lines: [[0, 1], [1, 2], [2, 3], [3, 4], [1, 5], [5, 3]] },
   road: { name: 'Road', hint: 'what you count', pts: [[8, 50], [24, 40], [30, 22], [46, 12], [40, 44], [54, 30]], lines: [[0, 1], [1, 2], [2, 3], [1, 4], [4, 5]] },
   drum: { name: 'Drum', hint: 'what sounds', pts: [[12, 24], [48, 24], [44, 48], [16, 48], [30, 24], [30, 8]], lines: [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5]] },
+  // Earth: the star listens through Monid, then writes. A small world with a signal rising from it.
+  earth: { name: 'Earth', hint: 'what it hears', pts: [[30, 54], [16, 44], [16, 30], [30, 22], [44, 30], [44, 44], [30, 8]], lines: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [3, 6]] },
 };
 
 function ConstellationArt({ id }: { id: Constellation }): ReactNode {
@@ -192,7 +194,7 @@ function Picker({ s }: { s: UIState }): ReactNode {
       </div>
       {g.status === 'idle' ? (
         <div className="constellations">
-          {CONSTELLATIONS.map((c) => (
+          {CONSTELLATIONS.filter((c) => c !== 'earth' || !live || s.live?.monid === true || game.forceLive).map((c) => (
             <button key={c} className="constellation" data-dwell onClick={() => void game.generate(c, live ? 'live' : 'replay')}>
               <ConstellationArt id={c} />
               <span className="c-name">{CONSTELLATION_ART[c].name}</span>
@@ -224,6 +226,36 @@ function Picker({ s }: { s: UIState }): ReactNode {
   );
 }
 
+/**
+ * The star listening to Earth through Monid, step by step as the server reports it:
+ * discover, inspect, run (with what it cost), then what was heard; the item the
+ * accepted sky was written from is marked.
+ */
+function Trail({ s }: { s: UIState }): ReactNode {
+  const g = s.gen;
+  const running = g.status === 'streaming' && !g.heard.length;
+  return (
+    <div className="trail" aria-label="Listening to Earth through Monid">
+      <div className="trail-head"><span className="origin origin-live">Monid</span><span className="foot-text">listening to Earth</span></div>
+      <ol>
+        {g.trail.map((t, i) => (
+          <li key={i} data-kind={t.kind}>
+            <span className="t-kind">{t.kind}</span>
+            <span className="t-text">{t.text}</span>
+            <span className="t-meta">{t.costUsd != null ? (t.costUsd === 0 ? 'free' : `$${t.costUsd.toFixed(4)}`) : ''}{t.ms != null ? ` · ${(t.ms / 1000).toFixed(1)} s` : ''}</span>
+          </li>
+        ))}
+        {running ? <li data-kind="wait"><span className="t-kind">…</span><span className="t-text">listening</span></li> : null}
+      </ol>
+      {g.heard.length ? (
+        <ul className="heard-list" aria-label="Heard on Earth">
+          {g.heard.map((h, i) => <li key={i} data-chosen={g.chosen?.title === h.title}>“{h.title}” <span className="heard-where">{h.where}</span></li>)}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /** The incoming program: raw OpenUI Lang on the left, the same text rendered by OpenUI on the right. */
 function Candidate({ s }: { s: UIState }): ReactNode {
   const g = s.gen;
@@ -236,6 +268,7 @@ function Candidate({ s }: { s: UIState }): ReactNode {
           <span className={`origin origin-${g.label.toLowerCase()}`}>{g.label}</span>
           <span className="foot-text">{g.provider ? `${g.provider}${g.model ? ' · ' + g.model : ''}` : g.label === 'Live' ? 'waiting for the model' : ''}{g.ms ? ` · ${(g.ms / 1000).toFixed(1)} s` : ''}</span>
         </div>
+        {g.trail.length ? <Trail s={s} /> : null}
         <pre aria-label="Incoming OpenUI Lang">{g.text || ' '}<span className="caret" /></pre>
       </div>
       <div className="candidate-view">

@@ -482,3 +482,20 @@ button { font: inherit; color: inherit; }
 /* Advice on distance from the camera: quiet, at the bottom, never over the law. */
 .distance-hint { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); margin: 0; padding: 9px 18px; border-radius: 999px; background: rgba(8, 6, 28, 0.82); border: 1px solid rgba(246, 199, 104, 0.45); color: #fff3d6; font-size: 16px; white-space: nowrap; animation: rise 0.4s ease both; z-index: 20; }
 .app[data-reduced='true'] .distance-hint { animation: none; }
+
+/* Listening to Earth through Monid: the trail beside the incoming program, and the line under a law written from it. */
+.trail { margin: 0 0 10px; padding: 10px 12px; border: 1px solid rgba(160, 210, 255, 0.22); border-radius: 10px; background: rgba(8, 14, 34, 0.7); font: 500 13px/1.45 ui-monospace, 'SF Mono', Menlo, monospace; }
+.trail-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
+.trail ol { list-style: none; margin: 0; padding: 0; }
+.trail ol > li { display: grid; grid-template-columns: 64px 1fr auto; gap: 8px; color: #cfd8ff; animation: law-in 0.5s ease both; }
+.trail .t-kind { color: #9fd9ff; text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; padding-top: 1px; }
+.trail .t-meta { color: #8f97c9; }
+.trail li[data-kind='wait'] .t-text { animation: pulse-text 1.2s ease-in-out infinite; }
+@keyframes pulse-text { 50% { opacity: 0.35; } }
+.heard-list { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px dashed rgba(160, 210, 255, 0.2); color: #e9e6ff; }
+.heard-list li { opacity: 0.75; }
+.heard-list li[data-chosen='true'] { opacity: 1; color: #ffe2a0; }
+.heard-list li[data-chosen='true']::before { content: '\2726  '; color: var(--gold, #f6c768); }
+.heard-where { color: #8f97c9; font-size: 0.9em; }
+.heard { margin: 0; font: italic 500 18px/1.35 Georgia, serif; color: #e9e6ff; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6); max-width: 760px; }
+.heard-label { font: 700 11px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: 0.14em; text-transform: uppercase; color: #9fd9ff; margin-right: 6px; font-style: normal; }

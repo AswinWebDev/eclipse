@@ -4,7 +4,7 @@
 import { z } from 'zod/v4';
 import { EFFECT_IDS, GOAL_TYPES, LAYOUT_IDS } from '../game/types.ts';
 
-export const COMPONENT_NAMES = ['Sky', 'Law', 'EclipseWord', 'Goal'] as const;
+export const COMPONENT_NAMES = ['Sky', 'Law', 'EclipseWord', 'Goal', 'Source'] as const;
 export type ComponentName = (typeof COMPONENT_NAMES)[number];
 
 interface Defined { name: string; ref: z.ZodType }
@@ -47,17 +47,28 @@ export function makeEclipseLibrary<L>(define: Define, create: Create<L>, views: 
     }),
     component: views.Goal,
   });
+  const Source = define({
+    name: 'Source',
+    description: 'What the star heard from Earth through Monid, that this sky was written from. Only when the request lists heard items: copy one item\'s title and where exactly; never invent one.',
+    props: z.object({
+      title: z.string().describe('The heard item\'s title, copied exactly'),
+      where: z.string().describe('Where it was heard, copied exactly, e.g. "r/space"'),
+      via: z.string().describe('The Monid endpoint that found it, copied exactly, e.g. "sft/free/reddit/subreddit-posts"'),
+    }),
+    component: views.Source,
+  });
   const Sky = define({
     name: 'Sky',
-    description: 'The whole scene: one tested layout, its laws and its goal.',
+    description: 'The whole scene: one tested layout, its laws and its goal, and, for a sky written from something heard on Earth, its source.',
     props: z.object({
       layoutId: z.enum(LAYOUT_IDS).describe('A tested scene layout'),
       laws: z.array(Law.ref).describe('Exactly one Law'),
       goal: Goal.ref,
+      source: Source.ref.optional().describe('Only when the request lists heard items'),
     }),
     component: views.Sky,
   });
-  return create({ components: [Sky, Law, EclipseWord, Goal], root: 'Sky', id: 'eclipse' });
+  return create({ components: [Sky, Law, EclipseWord, Goal, Source], root: 'Sky', id: 'eclipse' });
 }
 
-export const NO_VIEWS: Record<ComponentName, unknown> = { Sky: null, Law: null, EclipseWord: null, Goal: null };
+export const NO_VIEWS: Record<ComponentName, unknown> = { Sky: null, Law: null, EclipseWord: null, Goal: null, Source: null };

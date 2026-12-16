@@ -2,10 +2,14 @@
 // reads it as it streams. Only the constellation, a seed and the ids already in
 // use are sent. No hand or camera data ever goes over the network.
 import type { Constellation } from '../game/types.ts';
+import type { HeardItem } from '../openui/validate.ts';
 
-export interface SkyRequest { constellation: Constellation; seed: number; previousIds: string[]; /** Development only: ask the server for a deliberately bad response. */ inject?: string }
+/** One step of listening to Earth through Monid, as the server reports it. */
+export interface TrailStep { kind: 'discover' | 'inspect' | 'run' | 'read'; text: string; provider?: string; endpoint?: string; costUsd?: number; ms?: number }
+
+export interface SkyRequest { constellation: Constellation; seed: number; previousIds: string[]; /** Listen to Earth through Monid first. */ listen?: boolean; /** Development only: ask the server for a deliberately bad response. */ inject?: string }
 export interface SkyMeta { provider: string; model: string; ms: number }
-export interface LiveStatus { available: boolean; provider: string; model: string; reason: string }
+export interface LiveStatus { available: boolean; provider: string; model: string; reason: string; /** Monid is configured, so the star can listen to Earth. */ monid?: boolean }
 
 export async function fetchStatus(): Promise<LiveStatus> {
   try {
@@ -17,7 +21,7 @@ export async function fetchStatus(): Promise<LiveStatus> {
   }
 }
 
-export async function streamSky(req: SkyRequest, signal: AbortSignal, onText: (full: string) => void): Promise<{ text: string; meta: SkyMeta }> {
+export async function streamSky(req: SkyRequest, signal: AbortSignal, onText: (full: string) => void, on: { trail?: (step: TrailStep) => void; heard?: (items: HeardItem[]) => void } = {}): Promise<{ text: string; meta: SkyMeta }> {
   const started = performance.now();
   const res = await fetch('/api/generate', {
     method: 'POST', signal,
@@ -48,9 +52,11 @@ export async function streamSky(req: SkyRequest, signal: AbortSignal, onText: (f
         else if (line.startsWith('data:')) data += line.slice(5).trim();
       }
       if (!data) continue;
-      const payload = JSON.parse(data) as { text?: string; provider?: string; model?: string; error?: string };
+      const payload = JSON.parse(data) as { text?: string; provider?: string; model?: string; error?: string; items?: HeardItem[] } & Partial<TrailStep>;
       if (event === 'meta') { meta.provider = payload.provider ?? ''; meta.model = payload.model ?? ''; }
       else if (event === 'delta') { text += payload.text ?? ''; onText(text); }
+      else if (event === 'trail') on.trail?.(payload as TrailStep);
+      else if (event === 'heard') on.heard?.(payload.items ?? []);
       else if (event === 'error') throw new Error(payload.error ?? 'The model request failed.');
       else if (event === 'done') finished = true;
     }

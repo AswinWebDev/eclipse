@@ -12,13 +12,14 @@ import { makeEclipseLibrary } from './schema.ts';
 export interface SkyContextValue { runtime: LawRuntime; flip: boolean }
 export const SkyContext = createContext<SkyContextValue | null>(null);
 
-function SkyView({ props, renderNode }: ComponentRenderProps<{ layoutId: LayoutId; laws: unknown; goal: unknown }>): ReactNode {
+function SkyView({ props, renderNode }: ComponentRenderProps<{ layoutId: LayoutId; laws: unknown; goal: unknown; source?: unknown }>): ReactNode {
   const ctx = useContext(SkyContext);
   const side = (() => { try { return getLayout(props.layoutId, ctx?.flip ?? false).lawSide; } catch { return 'left'; } })();
   return (
     <section className="sky" data-layout={props.layoutId} data-side={side} data-laws={Array.isArray(props.laws) ? props.laws.length : 1}>
       {renderNode(props.laws)}
       {renderNode(props.goal)}
+      {props.source ? renderNode(props.source) : null}
     </section>
   );
 }
@@ -128,7 +129,16 @@ function GoalView({ props }: ComponentRenderProps<{ type: GoalType; anchorId: st
   return <span className="goal" data-goal={props.type} data-anchor={props.anchorId}>{GOAL_TEXT[props.type] ?? ''}</span>;
 }
 
+/** What the star heard on Earth, under the law: the item's title, where, and that Monid found it. */
+function SourceView({ props }: ComponentRenderProps<{ title: string; where: string; via: string }>): ReactNode {
+  return (
+    <p className="heard" data-via={props.via}>
+      <span className="heard-label">Heard on Earth</span> “{props.title}” <span className="heard-where">· {props.where} · via Monid</span>
+    </p>
+  );
+}
+
 /** The OpenUI library the Renderer draws with. */
 export const eclipseLibrary = makeEclipseLibrary(defineComponent as never, createLibrary as never, {
-  Sky: SkyView, Law: LawView, EclipseWord: EclipseWordView, Goal: GoalView,
+  Sky: SkyView, Law: LawView, EclipseWord: EclipseWordView, Goal: GoalView, Source: SourceView,
 }) as ReturnType<typeof createLibrary>;

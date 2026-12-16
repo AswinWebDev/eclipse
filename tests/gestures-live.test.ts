@@ -15,11 +15,13 @@ const request = (constellation: string): { allowedCombinations: { layoutId: stri
 describe('the model may write sign and drum skies', () => {
   it('every constellation in the picker has an allowed combination and a recorded replay that passes the gate', () => {
     for (const c of CONSTELLATIONS) {
-      expect(COMBOS.some((k) => k.constellation === c), c).toBe(true);
+      // Earth listens first and may then use any combination; its replay carries what was heard.
+      if (c !== 'earth') expect(COMBOS.some((k) => k.constellation === c), c).toBe(true);
       const r = REPLAYS.find((x) => x.constellation === c);
       expect(r, `${c} has no replay`).toBeTruthy();
       expect(r!.note).toMatch(/^recorded: /);
-      expect(validateProgram(r!.source).ok, c).toBe(true);
+      expect(validateProgram(r!.source, { heard: r!.heard }).ok, c).toBe(true);
+      if (c === 'earth') expect(r!.trail?.map((t) => t.kind)).toEqual(['discover', 'inspect', 'run', 'read']);
     }
   });
 

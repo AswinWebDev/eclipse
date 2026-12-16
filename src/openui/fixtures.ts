@@ -2,6 +2,8 @@
 // fixtures; every one goes through the same parser, validator and reference
 // solve as a model response before it is played.
 import type { Constellation } from '../game/types.ts';
+import type { HeardItem } from './validate.ts';
+import type { TrailStep } from '../app/generate.ts';
 
 export interface Chamber { id: string; title: string; source: string; finale?: boolean }
 
@@ -106,7 +108,11 @@ way = Goal("escape", "palm_portal")`,
   },
 ];
 
-export interface Replay { constellation: Constellation; source: string; note: string }
+export interface Replay {
+  constellation: Constellation; source: string; note: string;
+  /** Earth only: what the star heard through Monid on that run, and the steps it took, replayed as they happened. */
+  heard?: HeardItem[]; trail?: TrailStep[];
+}
 
 /**
  * Replays for "Another sky". These are shown with a visible "Replay" label and
@@ -167,5 +173,73 @@ island = Goal("reach_island", "far_island")`,
 resonance = Law("resonance", "SOUND ", silence, " CARRIES YOU.", "sound_lifts")
 silence = EclipseWord("silence", "NO LONGER", "")
 starAnswer = Goal("answer_star", "star_crown")`,
+  },
+  {
+    // Listening to Earth: Monid found where people talk about the sky, ran the free
+    // endpoint on r/space, and the model chose what it heard and the physics to answer it.
+    constellation: 'earth', note: 'recorded: Monid (sft /free/reddit/subreddit-posts) and z-ai-glm-5-3-flash via Venice, 2026-12-16',
+    heard: [
+      {
+        "title": "Voyager 1 Talking Again",
+        "where": "r/space",
+        "via": "sft/free/reddit/subreddit-posts"
+      },
+      {
+        "title": "Europe votes to develop independent astronaut programme",
+        "where": "r/space",
+        "via": "sft/free/reddit/subreddit-posts"
+      },
+      {
+        "title": "An enthusiastic lesson in astronomy from Jack Horkheimer - the Star Hustler",
+        "where": "r/space",
+        "via": "sft/free/reddit/subreddit-posts"
+      },
+      {
+        "title": "Cassini OS: replay the Cassini mission and view every picture it took",
+        "where": "r/space",
+        "via": "sft/free/reddit/subreddit-posts"
+      },
+      {
+        "title": "NASA’s Europa Clipper Snaps Earth Images on Way to Jupiter’s Icy Moon - NASA",
+        "where": "r/space",
+        "via": "sft/free/reddit/subreddit-posts"
+      },
+      {
+        "title": "Launchpad Wrapped - Every night launch this year from an Orlando rooftop",
+        "where": "r/space",
+        "via": "sft/free/reddit/subreddit-posts"
+      }
+    ],
+    trail: [
+      {
+        "kind": "discover",
+        "text": "found 5 endpoints for \"posts from a subreddit\"",
+        "ms": 1186
+      },
+      {
+        "kind": "inspect",
+        "text": "Simple Free Tools /free/reddit/subreddit-posts: free",
+        "provider": "sft",
+        "endpoint": "/free/reddit/subreddit-posts",
+        "ms": 629
+      },
+      {
+        "kind": "run",
+        "text": "r/space, top of the week",
+        "provider": "sft",
+        "endpoint": "/free/reddit/subreddit-posts",
+        "costUsd": 0,
+        "ms": 8263
+      },
+      {
+        "kind": "read",
+        "text": "7 titles about the sky"
+      }
+    ],
+    source: `root = Sky("bell_west", [floatLaw], chime, source)
+floatLaw = Law("float_pilot_law", "EVERYTHING ", exceptYou, " FLOATS.", "float_pilot")
+exceptYou = EclipseWord("except_you", "EXCEPT YOU", "")
+chime = Goal("ring_bell", "high_bell")
+source = Source("Voyager 1 Talking Again", "r/space", "sft/free/reddit/subreddit-posts")`,
   },
 ];

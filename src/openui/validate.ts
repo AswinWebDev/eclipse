@@ -13,6 +13,8 @@ export const coreLibrary = makeEclipseLibrary(defineComponent as never, createLi
 const parser = createParser(coreLibrary.toJSONSchema(), coreLibrary.root);
 
 export interface ProgramIds { laws: string[]; words: string[]; statements: string[] }
+/** Something the star heard on Earth through Monid, as the server reported it. `via` is provider and endpoint, e.g. "sft/free/reddit/subreddit-posts". */
+export interface HeardItem { title: string; where: string; via: string }
 export interface AcceptedProgram {
   ok: true;
   source: string;
@@ -23,6 +25,8 @@ export interface AcceptedProgram {
   sceneId: string;
   /** Ticks the reference player needed. */
   solveTicks: number;
+  /** For a sky written from something heard on Earth: what it was. Checked against what was really heard. */
+  heard?: HeardItem;
 }
 export interface RejectedProgram { ok: false; source: string; errors: string[]; stage: 'parse' | 'schema' | 'rules' | 'physics' }
 export type ProgramResult = AcceptedProgram | RejectedProgram;
@@ -34,6 +38,11 @@ export interface ValidateOptions {
   allowFinale?: boolean;
   /** Skip the reference solve (used only by tests that probe earlier stages). */
   skipPhysics?: boolean;
+  /**
+   * What the star heard on Earth for this sky. When given, the program must name one
+   * of these items in a Source, exactly; when absent, a program may not have a Source.
+   */
+  heard?: HeardItem[];
 }
 
 /** Models sometimes wrap the program in a fence or add a line of prose. Keep only the program. */
@@ -78,6 +87,19 @@ export function validateProgram(raw: string, opts: ValidateOptions = {}): Progra
     errors.push(maxLaws === 1 ? `a sky has exactly one law; found ${lawNodes.length}` : `an authored sky has one or two laws; found ${lawNodes.length}`);
   }
   if (!isElement(goalNode, 'Goal')) errors.push('goal must be a Goal(...)');
+  // A source can only name something that was really heard, exactly.
+  const sourceNode = root.props.source;
+  let heard: HeardItem | undefined;
+  if (sourceNode != null) {
+    if (!isElement(sourceNode, 'Source')) errors.push('source must be a Source(...)');
+    else {
+      const p = sourceNode.props as { title?: unknown; where?: unknown; via?: unknown };
+      const item = { title: String(p.title ?? ''), where: String(p.where ?? ''), via: String(p.via ?? '') };
+      if (!opts.heard?.length) errors.push('a Source is only allowed when the star has heard something');
+      else if (!opts.heard.some((h) => h.title === item.title && h.where === item.where && h.via === item.via)) errors.push(`the source "${item.title.slice(0, 60)}" was not among the items heard`);
+      else heard = item;
+    }
+  } else if (opts.heard?.length) errors.push('a sky written from Earth must name what it heard, in a Source');
   const laws: LawSpec[] = [];
   const ids: ProgramIds = { laws: [], words: [], statements: [] };
   for (const node of lawNodes) {
@@ -132,5 +154,5 @@ export function validateProgram(raw: string, opts: ValidateOptions = {}): Progra
     if (!proof.ok) return fail('physics', [proof.reason ?? 'the reference player could not finish this sky']);
     solveTicks = proof.ticks ?? 0;
   }
-  return { ok: true, source, scene, tree: root, ids, sceneId: hashString(source).toString(16).padStart(8, '0'), solveTicks };
+  return { ok: true, source, scene, tree: root, ids, sceneId: hashString(source).toString(16).padStart(8, '0'), solveTicks, ...(heard ? { heard } : {}) };
 }

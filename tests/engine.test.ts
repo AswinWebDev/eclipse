@@ -50,7 +50,7 @@ describe('reference solves', () => {
 
   it('every replay passes the full gate', () => {
     for (const r of REPLAYS) {
-      const v = validateProgram(r.source);
+      const v = validateProgram(r.source, { heard: r.heard });
       expect(v.ok, `${r.constellation}: ${v.ok ? '' : v.errors.join('; ')}`).toBe(true);
     }
   });

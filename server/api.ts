@@ -6,6 +6,27 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { CHAMBERS } from '../src/openui/fixtures.ts';
 import { SYSTEM_PROMPT, buildUserMessage, parseSkyRequest } from './prompt.ts';
 import { pickProvider, providerStatus } from './providers.ts';
+import { listenToEarth, monidFromEnv, type TrailStep } from './monid.ts';
+import type { HeardItem } from '../src/openui/validate.ts';
+
+/** A heard item and the sky written from it, for the offline check of the listening path (labelled Test in the game). */
+const HEARD_TEST: { trail: TrailStep[]; heard: HeardItem[]; text: string } = {
+  trail: [
+    { kind: 'discover', text: 'found 5 endpoints for "posts from a subreddit"', ms: 900 },
+    { kind: 'inspect', text: 'Simple Free Tools /free/reddit/subreddit-posts: free', provider: 'sft', endpoint: '/free/reddit/subreddit-posts', ms: 500 },
+    { kind: 'run', text: 'r/space, top of the week', provider: 'sft', endpoint: '/free/reddit/subreddit-posts', costUsd: 0, ms: 6900 },
+    { kind: 'read', text: '2 titles about the sky' },
+  ],
+  heard: [
+    { title: 'Voyager 1 Talking Again', where: 'r/space', via: 'sft/free/reddit/subreddit-posts' },
+    { title: 'The aurora over Iceland last night', where: 'r/space', via: 'sft/free/reddit/subreddit-posts' },
+  ],
+  text: `root = Sky("bell_west", [echo], chime, heard)
+echo = Law("echo_law", "YOUR PALM IS ", rarely, " A SPRING.", "bounce_palm")
+rarely = EclipseWord("rarely_word", "RARELY", "")
+chime = Goal("ring_bell", "high_bell")
+heard = Source("Voyager 1 Talking Again", "r/space", "sft/free/reddit/subreddit-posts")`,
+};
 
 const WINDOW_MS = 60_000;
 const PER_MINUTE = Number(process.env.ECLIPSE_RATE_PER_MINUTE ?? 12);
@@ -56,7 +77,7 @@ const faultsAllowed = (): boolean => process.env.NODE_ENV !== 'production' || pr
 
 export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
-  if (url.pathname === '/api/status' && req.method === 'GET') return json(res, 200, providerStatus());
+  if (url.pathname === '/api/status' && req.method === 'GET') return json(res, 200, { ...providerStatus(), monid: monidFromEnv() !== null });
   if (url.pathname !== '/api/generate' || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
 
   let body: unknown;
@@ -69,6 +90,10 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   }
   const inject = (body as { inject?: string }).inject;
   const fault = inject && faultsAllowed() ? FAULTS[inject] : undefined;
+  const heardTest = inject === 'heard' && faultsAllowed();
+  const monid = sky.listen && !heardTest ? monidFromEnv() : null;
+  if (sky.listen && !heardTest && !monid) return json(res, 503, { error: 'Listening to Earth needs MONID_API_KEY on the server.' });
+  if (heardTest) return streamHeardTest(res);
   const provider = fault ? null : pickProvider();
   if (!fault && !provider) return json(res, 503, { error: providerStatus().reason });
   if (!fault) {
@@ -94,8 +119,16 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
         await new Promise((r) => setTimeout(r, 25));
       }
     } else {
+      // Listening: Monid first, each step shown as it happens; then the model writes from what was heard.
+      let heard: HeardItem[] = [];
+      if (monid) {
+        const r = await listenToEarth(monid, { seed: sky.seed, signal: abort.signal, onStep: (s) => send('trail', s) });
+        heard = r.heard.slice(0, 6).map((h) => ({ title: h.title, where: h.where, via: h.provider + h.endpoint }));
+        send('heard', { items: heard });
+        if (!heard.length) throw new Error('The star heard nothing it could use this time. Try again.');
+      }
       await provider!.stream({
-        system: SYSTEM_PROMPT, user: buildUserMessage(sky), signal: abort.signal,
+        system: SYSTEM_PROMPT, user: buildUserMessage(sky, heard), signal: abort.signal,
         onText: (text) => send('delta', { text }),
       });
     }
@@ -103,5 +136,18 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   } catch (err) {
     if (!abort.signal.aborted) send('error', { error: String((err as Error)?.message ?? 'The model request failed.') });
   }
+  res.end();
+}
+
+/** The listening path offline: a recorded-shape trail, two heard items and a sky written from one. */
+async function streamHeardTest(res: ServerResponse): Promise<void> {
+  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform', connection: 'keep-alive' });
+  const send = (event: string, data: unknown): void => { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  send('meta', { provider: 'fault injection', model: 'heard' });
+  for (const step of HEARD_TEST.trail) { await pause(250); send('trail', step); }
+  send('heard', { items: HEARD_TEST.heard });
+  for (let i = 0; i < HEARD_TEST.text.length; i += 8) { send('delta', { text: HEARD_TEST.text.slice(i, i + 8) }); await pause(15); }
+  send('done', {});
   res.end();
 }

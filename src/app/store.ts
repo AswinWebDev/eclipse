@@ -1,3 +1,5 @@
+import type { TrailStep } from './generate.ts';
+import type { HeardItem } from '../openui/validate.ts';
 // A tiny observable store for the React shell. The simulation never reads it.
 import type { ElementNode } from '@openuidev/lang-core';
 import type { WorldFlags } from '../game/effects.ts';
@@ -38,6 +40,11 @@ export interface GenState {
   errors: string[];
   requestId: number;
   seed: number;
+  /** Listening to Earth through Monid: each step as it happened, and what was heard. */
+  trail: TrailStep[];
+  heard: HeardItem[];
+  /** The heard item the accepted sky was written from. */
+  chosen: HeardItem | null;
 }
 
 export interface Debug {
@@ -75,7 +82,7 @@ export interface UIState {
   inspector: boolean;
   oneHand: boolean;
   solved: string[];
-  live: { available: boolean; provider: string; model: string; reason: string } | null;
+  live: { available: boolean; provider: string; model: string; reason: string; monid?: boolean } | null;
   debug: Debug;
   openui: Record<string, unknown>;
   notice: string | null;
@@ -119,4 +126,4 @@ export class Store<T> {
   };
 }
 
-export const IDLE_GEN: GenState = { status: 'idle', constellation: null, text: '', label: 'Live', provider: '', model: '', ms: 0, errors: [], requestId: 0, seed: 0 };
+export const IDLE_GEN: GenState = { status: 'idle', constellation: null, text: '', label: 'Live', provider: '', model: '', ms: 0, errors: [], requestId: 0, seed: 0, trail: [], heard: [], chosen: null };

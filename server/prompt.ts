@@ -6,9 +6,9 @@ import { COMBOS, anchorsFor } from '../src/game/layouts.ts';
 import { CONSTELLATIONS, type Constellation, type EffectId } from '../src/game/types.ts';
 import { CHAMBERS } from '../src/openui/fixtures.ts';
 import { GRAMMAR, ID_PATTERN, LIMITS } from '../src/openui/grammar.ts';
-import { coreLibrary } from '../src/openui/validate.ts';
+import { coreLibrary, type HeardItem } from '../src/openui/validate.ts';
 
-export interface SkyRequest { constellation: Constellation; seed: number; previousIds: string[] }
+export interface SkyRequest { constellation: Constellation; seed: number; previousIds: string[]; /** Listen to Earth through Monid first, and write the sky from what was heard. */ listen: boolean }
 
 export function parseSkyRequest(body: unknown): SkyRequest {
   const b = (body ?? {}) as Record<string, unknown>;
@@ -18,7 +18,7 @@ export function parseSkyRequest(body: unknown): SkyRequest {
   const previousIds = Array.isArray(b.previousIds)
     ? b.previousIds.filter((s): s is string => typeof s === 'string' && ID_PATTERN.test(s)).slice(0, 60)
     : [];
-  return { constellation, seed, previousIds };
+  return { constellation, seed, previousIds, listen: b.listen === true || constellation === 'earth' };
 }
 
 export const SYSTEM_PROMPT: string = coreLibrary.prompt({
@@ -34,14 +34,16 @@ export const SYSTEM_PROMPT: string = coreLibrary.prompt({
     'The sentence must be complete English both with the phrase and with the phrase removed.',
     'EclipseWord.replacement is always "".',
     'Two effects are played with other gestures, and their sentences follow the same word lists. follow_sign: EclipseWord.text is a numeral (ONE, TWO, THREE or FIVE) that the player rewrites by holding up that many fingers, and only the path of stars with that number is solid; any numeral from the list is a fair start. sound_lifts: covering the phrase lets the sound of the drums the player strikes lift the astronaut.',
+    'Source: only when the request lists heard items (things the star heard on Earth). Then choose the one item whose feeling fits best, choose the allowed combination whose physics answers it (a signal or a voice suits bell or drum, drifting light suits tide, a journey or a choice suits road, a crossing suits clock or gate, a catch or a fall suits hand), and add Source(title, where, via) as the fourth argument of Sky, copying the item\'s title, where and via exactly, character for character. Without heard items never write a Source.',
     `Law.id and EclipseWord.id are lowercase snake_case, 2 to ${LIMITS.id} characters, different from each other and never one of previousIds.`,
     'Let the seed decide: different seeds should give different layouts, wording and ids.',
   ],
   examples: [CHAMBERS[0].source, CHAMBERS[1].source],
 });
 
-export function buildUserMessage(req: SkyRequest): string {
-  const combos = COMBOS.filter((c) => c.constellation === req.constellation);
+export function buildUserMessage(req: SkyRequest, heard: HeardItem[] = []): string {
+  // Listening, the model chooses the physics that answers what was heard, from every combination.
+  const combos = heard.length ? COMBOS : COMBOS.filter((c) => c.constellation === req.constellation);
   const allowed = combos.flatMap((c) =>
     c.layouts.flatMap((layoutId) =>
       anchorsFor(layoutId, c.goal).map((anchorId) => ({ layoutId, effect: c.effect, goal: { type: c.goal, anchorId } })),
@@ -51,6 +53,12 @@ export function buildUserMessage(req: SkyRequest): string {
   const words = Object.fromEntries(
     effects.map((e) => [e, GRAMMAR[e].map((g) => ({ prefix: g.prefixes, phrase: g.phrases, suffix: g.suffixes }))]),
   );
+  if (heard.length) {
+    return [
+      'The star listened to Earth through Monid and heard these. Write another sky from one of them, with its Source.',
+      JSON.stringify({ heard, seed: req.seed, previousIds: req.previousIds, allowedCombinations: allowed, words }, null, 1),
+    ].join('\n');
+  }
   return [
     'Write another sky.',
     JSON.stringify({ constellation: req.constellation, seed: req.seed, previousIds: req.previousIds, allowedCombinations: allowed, words }, null, 1),
