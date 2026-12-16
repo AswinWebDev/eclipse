@@ -209,6 +209,7 @@ Covering a word flips one Boolean keyed by the word's id. The rendered phrase an
 | `?sim`, `?sim=one` | The reference player plays through the hand-tracking path with synthetic hands (two hands, or one hand with locking). No camera. |
 | `?noise=12` | With `?sim`: jitter and dropped frames, run through the real identity, smoothing and prediction code. `&simseed=N` picks another pattern of noise. |
 | `?hand=2` | With `?sim`: the size of the synthetic hands. A real hand at laptop distance is about 2. |
+| `?film` | With `?sim`: for filming. The test player's hands glide in and reach like hands instead of jumping, and in chamber I the palm lets the astronaut fall through once before the word is covered. |
 | `?inject=truncated` (`unsupported`, `unreachable`, `mismatch`, `prose`, `delayed`, `heard`) | Ask the server for a deliberately bad response (`heard`: an offline listening run, with a recorded clip for Pip's line). Off in production unless `ECLIPSE_ALLOW_INJECT=1`. Shown with a **Test** label, never as Live. |
 
 The inspector shows the accepted OpenUI source, the parsed tree with each id matched to its measured target, the active target, the rules that are on, the OpenUI renderer state and the frame number. Its text box takes an edited program through the full gate; **Apply** loads it or lists why it was rejected.

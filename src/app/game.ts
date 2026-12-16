@@ -903,13 +903,48 @@ export class Game {
       if (slap) out.push({ id: 1, lm: slap });
       if (pinched) out.push({ id: 1, lm: pinched });
       if (palmAt) out.push({ id: 1, lm: uprightHand(palmAt.x - mid, palmAt.y - top, 1, size) });
-      if (want && el) overWord(2, -1);
+      // Filming (?film): in the first chamber the steady palm lets Pip fall through once before the other hand covers the word.
+      const holdBack = params.has('film') && e.scene.laws.length === 1 && e.scene.laws[0]?.effect === 'solid_palm' && e.misses === 0;
+      if (want && el && !holdBack) overWord(2, -1);
     }
     // A sign is a hand raised into the sky, its fingers counted by the same reader a camera hand goes through.
     const sign = Object.values(f.signs ?? {})[0];
     if (sign) out.push({ id: 3, lm: signHand(W - 300, 300, sign, -1, size) });
-    this.lastAutoHands = this.noise > 0 ? this.throughTracker(out) : out;
+    const shown = params.has('film') ? this.glide(out) : out;
+    this.lastAutoHands = this.noise > 0 ? this.throughTracker(shown) : shown;
     return this.lastAutoHands;
+  }
+
+  /** Filming: where each synthetic hand is drawn, and whether it is still on its way. */
+  private filmHands = new Map<number, { x: number; y: number; going: boolean }>();
+
+  /**
+   * Filming (?film): the reference player's hands move like hands. A new hand
+   * rises in from below the frame; a jump across the sky becomes a reach that
+   * eases in; small moves (carrying, slapping, pinching) are followed exactly,
+   * so the play is unchanged once a hand has arrived.
+   */
+  private glide(hands: Hand[]): Hand[] {
+    const out: Hand[] = [];
+    const seen = new Set<number>();
+    for (const h of hands) {
+      seen.add(h.id);
+      const a = h.lm[9] ?? h.lm[0];
+      let g = this.filmHands.get(h.id);
+      if (!g) { g = { x: a.x + (h.id === 2 ? -260 : 0), y: Math.max(a.y, 700) + 560, going: true }; this.filmHands.set(h.id, g); }
+      const dx = a.x - g.x, dy = a.y - g.y, d = Math.hypot(dx, dy);
+      if (!g.going && d > 90) g.going = true;
+      if (g.going) {
+        // A covering hand reaches slowly and deliberately; the others more briskly.
+        const k = h.id === 2 ? 0.075 : 0.16;
+        g.x += dx * k; g.y += dy * k;
+        if (Math.hypot(a.x - g.x, a.y - g.y) < 1.5) { g.x = a.x; g.y = a.y; g.going = false; }
+      } else { g.x = a.x; g.y = a.y; }
+      const ox = g.x - a.x, oy = g.y - a.y;
+      out.push(ox || oy ? { id: h.id, lm: h.lm.map((q) => ({ ...q, x: q.x + ox, y: q.y + oy })) } : h);
+    }
+    for (const id of [...this.filmHands.keys()]) if (!seen.has(id)) this.filmHands.delete(id);
+    return out;
   }
 
   /**
