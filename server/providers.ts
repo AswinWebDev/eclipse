@@ -33,7 +33,7 @@ export type ChatMessage =
   | { role: 'system' | 'user'; content: string }
   | { role: 'assistant'; content: string | null; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }
   | { role: 'tool'; tool_call_id: string; content: string };
-export interface ToolTurnArgs { messages: ChatMessage[]; tools: ToolSpec[]; signal?: AbortSignal }
+export interface ToolTurnArgs { messages: ChatMessage[]; tools: ToolSpec[]; signal?: AbortSignal; /** Higher for more varied choices. */ temperature?: number }
 export interface ToolTurn { text: string; calls: ToolCall[]; usage?: Usage }
 export interface ProviderStatus { available: boolean; provider: string; model: string; reason: string }
 
@@ -235,12 +235,13 @@ export function compatibleProvider(opts: { id: string; baseUrl: string; key: str
       return usage;
     },
 
-    async toolTurn({ messages, tools, signal }) {
+    async toolTurn({ messages, tools, signal, temperature }) {
       const body: Record<string, unknown> = {
         model,
         messages,
         tools: tools.map((t) => ({ type: 'function', function: t })),
         tool_choice: 'auto',
+        ...(temperature != null ? { temperature } : {}),
         // A turn here is a choice or two, not a program.
         max_completion_tokens: 1500,
         reasoning_effort: 'low',

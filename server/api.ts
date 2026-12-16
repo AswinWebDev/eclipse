@@ -8,7 +8,8 @@ import { CHAMBERS } from '../src/openui/fixtures.ts';
 import { SYSTEM_PROMPT, buildUserMessage, parseSkyRequest } from './prompt.ts';
 import { pickProvider, providerStatus } from './providers.ts';
 import { monidFromEnv, type TrailStep } from './monid.ts';
-import { AGENT, agentListen } from './listener.ts';
+import { AGENT, agentListen, freshHeard, rememberTitle } from './listener.ts';
+
 import { VoiceError, clipById, rememberHeard, speakHeard } from './voice.ts';
 import type { HeardItem } from '../src/openui/validate.ts';
 
@@ -131,15 +132,20 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
       if (monid) {
         // The model chooses where to listen (Reddit, Google News, YouTube); Monid listens.
         const r = await agentListen(provider, monid, { seed: sky.seed, signal: abort.signal, onStep: (s) => send('trail', s) });
-        heard = r.heard.slice(0, AGENT.maxHeard).map((h) => ({ title: h.title, where: h.where, via: h.provider + h.endpoint }));
+        // A seeded order and no title a sky was lately written from, so the writer does not pick the same one each time.
+        heard = freshHeard(r.heard.slice(0, AGENT.maxHeard).map((h) => ({ title: h.title, where: h.where, via: h.provider + h.endpoint })), sky.seed);
         if (!heard.length) throw new Error('The star heard nothing it could use this time. Try again.');
         // Remembered for a while, so Pip can say the chosen one aloud once the sky is accepted.
         send('heard', { items: heard, listen: rememberHeard(heard) });
       }
+      let written = '';
       await provider!.stream({
         system: SYSTEM_PROMPT, user: buildUserMessage(sky, heard), signal: abort.signal,
-        onText: (text) => send('delta', { text }),
+        onText: (text) => { written += text; send('delta', { text }); },
       });
+      // Remember which heard title this sky was written from.
+      const chose = /Source\(\s*"((?:[^"\\]|\\.)*)"/.exec(written)?.[1];
+      if (chose && heard.some((h) => h.title === chose)) rememberTitle(chose);
     }
     if (!abort.signal.aborted) send('done', {});
   } catch (err) {

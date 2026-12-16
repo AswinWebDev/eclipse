@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MonidClient, aboutSky, cleanTopic, fitTitles, newsWhere, type TrailStep } from '../server/monid.ts';
-import { AGENT, TOOLS, agentListen, argFor } from '../server/listener.ts';
+import { AGENT, TOOLS, agentListen, argFor, forgetChoices, freshHeard, inspiration, listenRequest, recentChoices, rememberTitle } from '../server/listener.ts';
 import type { ChatMessage, Provider, ToolTurn, ToolTurnArgs } from '../server/providers.ts';
 
 let server: Server;
@@ -69,7 +69,7 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterAll(() => { server.close(); });
-beforeEach(() => { runs.length = 0; failNews = false; emptyNews = false; });
+beforeEach(() => { runs.length = 0; failNews = false; emptyNews = false; forgetChoices(); });
 
 const client = (): MonidClient => new MonidClient('monid_test_secret', { base, pollMs: 5, timeoutMs: 2000 });
 
@@ -205,5 +205,40 @@ describe('reading what each place said', () => {
       'Bruno Mars announces tour',
       'Rising star wins award',
     ]) expect(aboutSky(t), t).toBe(false);
+  });
+});
+
+describe('a different sky each time (Aswin, 16 December: "always the aurora")', () => {
+  it('each listening offers the star different ideas, drawn by the seed', () => {
+    const draws = [1, 2, 3, 4, 5, 6].map((seed) => inspiration(seed, []).ideas.join('|'));
+    expect(new Set(draws).size).toBe(6);
+    expect(inspiration(9, []).ideas).toEqual(inspiration(9, []).ideas);
+  });
+
+  it('what it listened to lately is not offered again, and it is told to choose elsewhere', () => {
+    const lately = ['Google News "aurora borealis"', 'r/astronomy'];
+    for (let seed = 0; seed < 40; seed++) {
+      const i = inspiration(seed, lately);
+      expect(i.ideas).not.toContain('aurora borealis');
+      expect(i.subreddit).not.toBe('astronomy');
+    }
+    expect(listenRequest(3, lately)).toMatch(/You listened lately to Google News "aurora borealis"; r\/astronomy\. Choose other places and other topics this time\./);
+  });
+
+  it('the next listening remembers the last choices', async () => {
+    await agentListen(scripted([{ text: '', calls: [call('listen_news', { topic: 'aurora borealis' }), call('listen_reddit', { subreddit: 'astronomy' })] }]), client(), { seed: 1 });
+    expect(recentChoices()).toEqual(['Google News "aurora borealis"', 'r/astronomy']);
+    const next = scripted([{ text: '', calls: [call('listen_news', { topic: 'comet' }), call('listen_reddit', { subreddit: 'nasa' })] }]);
+    await agentListen(next, client(), { seed: 2 });
+    expect((next.seen[0][1] as { content: string }).content).toContain('You listened lately to Google News "aurora borealis"; r/astronomy.');
+  });
+
+  it('the writer gets the heard titles in a seeded order, without ones a sky was lately written from', () => {
+    const items = ['a comet', 'the moon', 'a nebula', 'a meteor', 'a rocket'].map((title) => ({ title }));
+    expect(freshHeard(items, 1, []).map((h) => h.title)).not.toEqual(freshHeard(items, 2, []).map((h) => h.title));
+    rememberTitle('the moon');
+    expect(freshHeard(items, 1).map((h) => h.title)).not.toContain('the moon');
+    // With too little left, nothing is held back.
+    expect(freshHeard(items.slice(0, 3), 1).length).toBe(3);
   });
 });
