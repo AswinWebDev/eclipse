@@ -14,7 +14,21 @@ export interface TrackedHand {
   coasting: boolean;
   /** Filtered palm velocity, world units per second: to predict where it is going, and to tell crossing hands apart. */
   vx: number; vy: number;
+  /** Camera frames it has been found in, up to `CONFIRM_FRAMES`. Only a confirmed hand is shown. */
+  seen?: number;
 }
+
+/**
+ * A new hand is shown only once it has been found in this many camera frames in a
+ * row. A glimpse (MediaPipe seeing a hand in a sleeve or a shadow for a frame) is
+ * dropped at once and never coasts, so it can never linger on screen as a hand.
+ */
+export const CONFIRM_FRAMES = 3;
+/** A hand whose palm is this far below the bottom of the stage is resting out of the picture, not playing. */
+export const OFF_BOTTOM = 60;
+
+/** Whether a hand is in play: its palm is on the stage, or only just below it. */
+export const inPlay = (lm: Landmarks): boolean => palmCenter(lm).y <= H + OFF_BOTTOM;
 export type CameraState = 'off' | 'starting' | 'on' | 'denied' | 'unavailable' | 'error';
 
 /** How far outside the camera's centre a hand must reach to touch the stage edge. */
@@ -94,16 +108,19 @@ export class HandRegistry {
       h.vx = f.velocity.x; h.vy = f.velocity.y;
       h.lastSeen = now;
       h.coasting = false;
+      h.seen = Math.min(CONFIRM_FRAMES, (h.seen ?? 0) + 1);
     }
     detections.forEach((lm, det) => {
       if (usedDet.has(det)) return;
       const f = new HandFilter();
-      const h: TrackedHand = { id: this.nextId++, lm: f.filter(lm, now), lastSeen: now, coasting: false, vx: 0, vy: 0 };
+      const h: TrackedHand = { id: this.nextId++, lm: f.filter(lm, now), lastSeen: now, coasting: false, vx: 0, vy: 0, seen: 1 };
       this.filters.set(h.id, f);
       this.hands.push(h);
     });
     this.hands = this.hands.filter((h) => {
       if (h.lastSeen === now) return true;
+      // A hand not yet confirmed that is missed even once was a glimpse.
+      if ((h.seen ?? CONFIRM_FRAMES) < CONFIRM_FRAMES) return false;
       h.coasting = true;
       return now - h.lastSeen < COAST_MS;
     });
@@ -118,7 +135,9 @@ export class HandRegistry {
    * to a stop through a short dropout.
    */
   view(now: number): TrackedHand[] {
-    return this.hands.map((h) => ({ ...h, lm: glide(h.lm, { x: h.vx, y: h.vy }, now - h.lastSeen, h.coasting) }));
+    return this.hands
+      .filter((h) => (h.seen ?? CONFIRM_FRAMES) >= CONFIRM_FRAMES)
+      .map((h) => ({ ...h, lm: glide(h.lm, { x: h.vx, y: h.vy }, now - h.lastSeen, h.coasting) }));
   }
 
   clear(): void { this.hands = []; this.filters.clear(); }
@@ -241,7 +260,8 @@ export class CameraHands {
     const now = performance.now();
     this.registry.hands = this.registry.hands.filter((h) => now - h.lastSeen < COAST_MS);
     // Predicted to this moment, then sized and placed for the player's distance from the camera.
-    return this.registry.view(now).map((h) => ({ ...h, lm: this.distance.apply(h.lm) }));
+    // A hand resting below the picture (fingers peeking up at the bottom edge) is not playing.
+    return this.registry.view(now).map((h) => ({ ...h, lm: this.distance.apply(h.lm) })).filter((h) => inPlay(h.lm));
   }
 
   private stepDown(): void {

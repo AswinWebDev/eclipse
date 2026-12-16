@@ -8,7 +8,9 @@ import { PHYS } from '../src/game/effects.ts';
 import { PINCH, PinchReader, pinchGap, pinchPoint } from '../src/input/gestures.ts';
 import { pinchHand, uprightHand } from '../src/input/handGeometry.ts';
 import { eventLine } from '../src/app/announce.ts';
-import { LAMP_DELAY, coachCue } from '../src/app/coach.ts';
+import { LAMP_DELAY, LAMP_IDLE, LAMP_IDLE_LATER, coachCue } from '../src/app/coach.ts';
+import { CONFIRM_FRAMES, HandRegistry, OFF_BOTTOM, inPlay } from '../src/input/camera.ts';
+import { handBounds } from '../src/input/handGeometry.ts';
 import { regionOf } from '../src/game/regions.ts';
 import { StoryDirector } from '../src/story/director.ts';
 import { GRAMMAR } from '../src/openui/grammar.ts';
@@ -212,10 +214,78 @@ describe('the lantern', () => {
     expect(said).toEqual(['lantern_start', 'lantern_win']);
   });
 
+  it('the guide stays away while the player is catching stars, and never covers Pip', () => {
+    for (const flip of [false, true]) {
+      const e = new Engine(scene, { flip });
+      const cue = () => coachCue(e, { holding: false, oneHand: false, locked: false });
+      run(e, LAMP_DELAY + LAMP_IDLE + 10, () => ({ palms: [], covered: { [WORD]: true } }));
+      const g = cue();
+      expect(g?.pinch).toBe(true);
+      // The guide hand hangs on the far side of the ring from Pip.
+      const b = handBounds(pinchHand(g!.x, g!.y, true, g!.side, 1.05));
+      const p = e.pilot;
+      expect(p.x < b.x0 || p.x > b.x1).toBe(true);
+      // Catching a star sends it away at once, and holding one keeps it away.
+      catchOne(e, true);
+      expect(cue()).toBeNull();
+      run(e, LAMP_IDLE + 60, (q) => ({ palms: [], covered: { [WORD]: true }, pinches: at(q.stars.find((st) => st.held === 0)?.x ?? 800, 300, true) }));
+      expect(cue()).toBeNull();
+      // Let it go away from the rings: it falls; the guide comes back only after a quiet spell.
+      run(e, PHYS.releaseTicks + 1, () => ({ palms: [], covered: { [WORD]: true }, pinches: at(1300, 780, false) }));
+      expect(cue()).toBeNull();
+      run(e, LAMP_IDLE, () => ({ palms: [], covered: { [WORD]: true } }));
+      expect(cue()?.pinch).toBe(true);
+    }
+    // After the first ring is lit the player knows how: the guide waits much longer.
+    const e = new Engine(scene);
+    e.lampLit[0] = true;
+    run(e, 600, () => ({ palms: [], covered: { [WORD]: true } }));
+    expect(e.pilot.platformId).toBe('stone_a');
+    expect(e.waitLamp).toBeGreaterThan(LAMP_DELAY);
+    e.lastHeld = e.tick - LAMP_IDLE - 1;
+    expect(coachCue(e, { holding: false, oneHand: false, locked: false })).toBeNull();
+    e.lastHeld = e.tick - LAMP_IDLE_LATER;
+    expect(coachCue(e, { holding: false, oneHand: false, locked: false })?.x).toBe(e.layout.lamps![1].x);
+  });
+
   it('every way the law can be written reads as a sentence with and without its phrase', () => {
     for (const g of GRAMMAR.hold_star) for (const pre of g.prefixes) for (const ph of g.phrases) for (const suf of g.suffixes) {
       expect((pre + ph + suf).length).toBeLessThanOrEqual(44);
       expect((pre + suf).replace(/\s+/g, ' ')).toMatch(/^(YOU|YOUR HAND|A HAND) CAN (HOLD|CATCH|CARRY)/);
     }
+  });
+});
+
+describe('hands that are not really there', () => {
+  it('a glimpse of a hand for a frame or two is never shown and does not linger', () => {
+    const reg = new HandRegistry();
+    const lm = uprightHand(800, 500);
+    let t = 1000;
+    for (let i = 1; i < CONFIRM_FRAMES; i++) { reg.update([lm], (t += 33)); expect(reg.view(t)).toHaveLength(0); }
+    // Missed for one frame before it was confirmed: gone, with nothing coasting on screen.
+    reg.update([], (t += 33));
+    expect(reg.view(t)).toHaveLength(0);
+    expect(reg.hands).toHaveLength(0);
+    // Flickering on and off never adds up to a hand.
+    for (let i = 0; i < 20; i++) { reg.update(i % 2 ? [] : [lm], (t += 33)); expect(reg.view(t)).toHaveLength(0); }
+  });
+
+  it('a real hand appears after a few frames and still glides through a short dropout', () => {
+    const reg = new HandRegistry();
+    let t = 1000;
+    for (let i = 0; i < CONFIRM_FRAMES; i++) reg.update([uprightHand(800, 500)], (t += 33));
+    expect(reg.view(t)).toHaveLength(1);
+    reg.update([], (t += 33));
+    expect(reg.view(t)).toHaveLength(1);
+  });
+
+  it('a hand resting below the picture, fingers peeking up at the bottom edge, is not in play', () => {
+    expect(inPlay(uprightHand(800, 500, 1, 2))).toBe(true);
+    // Palm just below the bottom of the stage, fingers showing above it.
+    const resting = uprightHand(800, 900 + OFF_BOTTOM + 100, 1, 2);
+    expect(Math.min(...resting.map((q) => q.y))).toBeLessThan(900);
+    expect(inPlay(resting)).toBe(false);
+    // A palm held low to catch, still on the stage, is in play.
+    expect(inPlay(uprightHand(800, 860, 1, 2))).toBe(true);
   });
 });

@@ -135,6 +135,8 @@ export class Engine {
   lampLit: boolean[] = [];
   /** Ticks the astronaut has stood at the edge of the light with no lit stone ahead. */
   waitLamp = 0;
+  /** The last tick a star was caught or held: a player who is catching stars needs no guide. */
+  lastHeld = -100000;
   private hopT = 0;
   private starCount = 0;
   /** For each pinch slot: ticks it has been closed, and ticks it has been open or gone. */
@@ -359,6 +361,7 @@ export class Engine {
         if (!this.flags.starsHeld) { this.letGo(st, 'star_slip'); continue; }
         const q = bySlot[st.held];
         if (q) { st.x = q.x; st.y = q.y; }
+        this.lastHeld = this.tick;
         if (this.openT[st.held] >= PHYS.releaseTicks) this.release(st);
         continue;
       }
@@ -386,6 +389,7 @@ export class Engine {
       }
       best.held = slot;
       best.x = q.x; best.y = q.y;
+      this.lastHeld = this.tick;
       this.emit('star_catch', { x: best.x, y: best.y, slot });
     }
     this.stars = this.stars.filter((st) => st.lamp >= 0 || st.held >= 0 || st.y < H + 40);

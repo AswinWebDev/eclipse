@@ -27,6 +27,12 @@ export const SIGN_DELAY = 180;
 export const DRUM_DELAY = 240;
 /** Standing at the edge of the light this long (3.5 s) with no lit stone ahead. */
 export const LAMP_DELAY = 210;
+/**
+ * And no star caught or held for this long: 5 s before the first ring is lit, 12 s after,
+ * when the player has shown they know how. While a star is held there is no guide.
+ */
+export const LAMP_IDLE = 300;
+export const LAMP_IDLE_LATER = 720;
 /** A single hand that has held the word this long with nowhere to land is probably the only hand. */
 export const ONE_HAND_DELAY = 300;
 
@@ -58,19 +64,20 @@ export function coachCue(e: Engine, s: CoachInput & { pointer?: boolean }): Coac
     }
   }
   const lamps = e.layout.lamps;
-  if (lamps && !e.won && e.waitLamp >= LAMP_DELAY) {
-    // The ring Pip needs next, in the order she walks.
+  if (lamps) {
+    // The ring Pip needs next, in the order she walks; shown only to a player who seems stuck,
+    // never while a star is held or soon after one was caught.
     const ring = lamps[e.lampLit.findIndex((lit) => !lit)];
-    if (ring) {
+    const idle = e.tick - e.lastHeld >= (e.lampLit.some(Boolean) ? LAMP_IDLE_LATER : LAMP_IDLE);
+    if (ring && !e.won && e.waitLamp >= LAMP_DELAY && idle && !e.stars.some((st) => st.held >= 0)) {
       const word = e.scene.laws[0]?.phrase.text ?? 'the word';
-      const holding = e.stars.some((st) => st.held >= 0);
       const text = !e.flags.starsHeld
         ? (s.pointer ? `Click ${word} first, then drag a falling star to this ring` : `Cover ${word} first, then pinch a falling star`)
-        : holding
-          ? (s.pointer ? 'Let go of the star inside this ring' : 'Open your fingers inside this ring')
-          : (s.pointer ? 'Press on a falling star and drag it to this ring, or press F' : 'Pinch a falling star and bring it to this ring');
-      return { x: ring.x, y: ring.y, side: ring.x >= W / 2 ? 1 : -1, text, pinch: true };
+        : (s.pointer ? 'Press on a falling star and drag it to this ring, or press F' : 'Pinch a falling star and bring it to this ring');
+      // The guide hand hangs on the far side of the ring from Pip, so it never covers her.
+      return { x: ring.x, y: ring.y, side: e.layout.dir, text, pinch: true };
     }
+    return null;
   }
   if (s.pointer) return null;
   const w = e.want;
