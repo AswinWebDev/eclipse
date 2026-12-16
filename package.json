@@ -2,6 +2,7 @@
   "name": "eclipse",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "description": "ECLIPSE: cover a word with one hand to rewrite a law of physics, then catch a falling astronaut with the other. Built with OpenUI.",
   "author": "Ash",

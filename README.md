@@ -223,6 +223,6 @@ The canvases are capped at about 2240 pixels wide (the law text is DOM and stays
 Any host that runs Node works: build, then `npm run start` behind HTTPS, with `ANTHROPIC_API_KEY` set in the host's secret store. A static host can serve `dist/` for everything except live generation; the game then offers replays and says why.
 
 
-## Third-party pieces
+## Licence and third-party pieces
 
-See [THIRD_PARTY.md](THIRD_PARTY.md). No licence has been chosen for this repository yet.
+ECLIPSE's own code is under the [MIT licence](LICENSE). Third-party libraries, models, sounds and voice lines keep their own terms: see [THIRD_PARTY.md](THIRD_PARTY.md).
