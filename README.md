@@ -4,6 +4,10 @@
 
 A browser game by Ash for [Burn The Chat](https://www.burnthechat.com/): Wildcard track, entered for Best Use of Monid. Built with [OpenUI](https://www.openui.com/), listening through [Monid](https://monid.ai).
 
+[![Watch the ECLIPSE trailer](https://img.youtube.com/vi/6Z54G39dDrs/maxresdefault.jpg)](https://youtu.be/6Z54G39dDrs)
+
+**[Watch the trailer (1:41)](https://youtu.be/6Z54G39dDrs)**
+
 A tiny astronaut falls through a star-filled palm. The sky says **YOUR HAND IS NOT SOLID.** Cover **NOT** and the same palm, in the same place, catches her.
 
 Her name is Pip. She is a courier who followed a signal for four hundred days, into an eclipse where a lonely star writes the laws of physics across the sky. It opens with a short cinematic, and Pip talks as you play (voiced, always subtitled): she teaches the first rule herself, cheers, complains, and slowly works out who has been calling.
