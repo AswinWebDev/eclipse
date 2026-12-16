@@ -2,7 +2,7 @@
 
 **Cover a word with one hand to rewrite a law of physics, then catch a falling astronaut with the other.**
 
-A browser game by Ash for [Burn The Chat](https://www.burnthechat.com/), Wildcard track. Built with [OpenUI](https://www.openui.com/).
+A browser game by Ash for [Burn The Chat](https://www.burnthechat.com/): Wildcard track, entered for Best Use of Monid. Built with [OpenUI](https://www.openui.com/), listening through [Monid](https://monid.ai).
 
 A tiny astronaut falls through a star-filled palm. The sky says **YOUR HAND IS NOT SOLID.** Cover **NOT** and the same palm, in the same place, catches her.
 

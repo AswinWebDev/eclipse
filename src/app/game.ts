@@ -44,6 +44,14 @@ interface Hand { id: number; lm: Landmarks }
 interface Elements { stage: HTMLElement; bg: HTMLCanvasElement; fg: HTMLCanvasElement; world: HTMLElement; ui: HTMLElement }
 
 const LAST_SKY_KEY = 'eclipse.lastSky';
+/**
+ * How an incoming program is shown in the picker, live or replayed: `chars` every
+ * `every` seconds of game time, so the Renderer can be seen building the law. A
+ * fast model can send the whole program in a tenth of a second; the text then
+ * follows at this pace, never more than `catchUp` seconds behind the model. A slow
+ * model is shown as it arrives.
+ */
+const SHOW = { chars: 4, every: 0.02, catchUp: 1.5 };
 
 /** localStorage, or null where the browser refuses it. */
 function safeStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
@@ -547,10 +555,35 @@ export class Game {
       let replayVoice: (typeof REPLAYS)[number]['voice'] | undefined;
       let ms = 0;
       if (source === 'live') {
-        const out = await streamSky({ constellation, seed, previousIds: this.usedIds, listen, inject: this.inject ?? undefined }, abort.signal, (full) => patch({ text: full }), {
-          trail: (step) => { trail = [...trail, step]; patch({ trail }); this.say(`Monid ${step.kind}: ${step.text}.`); },
-          heard: (items, listen) => { heard = items; listenId = listen; patch({ heard }); },
-        });
+        // What has arrived, and how much of it is shown: the text follows the model at SHOW's pace.
+        let arrived = '', shown = 0, ended = false;
+        const follow = (async () => {
+          // Paced in game time, whatever the frame rate: characters a second, raised once the model has finished.
+          let rate = SHOW.chars / SHOW.every, last = this.t, due = 0, finishing = false;
+          while (requestId === this.genSeq && !abort.signal.aborted && (!ended || shown < arrived.length)) {
+            if (ended && !finishing) { finishing = true; rate = Math.max(rate, (arrived.length - shown) / SHOW.catchUp); }
+            due += (this.t - last) * rate; last = this.t;
+            if (shown < arrived.length && due >= 1) {
+              shown = Math.min(arrived.length, shown + Math.floor(due));
+              due -= Math.floor(due);
+              patch({ text: arrived.slice(0, shown) });
+            } else if (shown >= arrived.length) due = 0;
+            await this.wait(SHOW.every);
+          }
+        })();
+        let out: Awaited<ReturnType<typeof streamSky>>;
+        try {
+          out = await streamSky({ constellation, seed, previousIds: this.usedIds, listen, inject: this.inject ?? undefined }, abort.signal, (full) => { arrived = full; }, {
+            trail: (step) => { trail = [...trail, step]; patch({ trail }); this.say(`Monid ${step.kind}: ${step.text}.`); },
+            heard: (items, listen) => { heard = items; listenId = listen; patch({ heard }); },
+          });
+          arrived = out.text;
+        } catch (err) {
+          // Nothing more is shown once the stream has failed.
+          arrived = arrived.slice(0, shown);
+          throw err;
+        } finally { ended = true; }
+        await follow;
         text = out.text; provider = out.meta.provider; model = out.meta.model; ms = out.meta.ms;
         // Injected faults are never presented as live model output.
         if (provider === 'fault injection') { label = 'Test'; patch({ label }); }
@@ -567,10 +600,10 @@ export class Game {
           patch({ heard });
         }
         // Replays stream too, so the candidate view behaves the same way.
-        for (let i = 0; i < src.length && requestId === this.genSeq; i += 4) {
-          text = src.slice(0, i + 4);
+        for (let i = 0; i < src.length && requestId === this.genSeq; i += SHOW.chars) {
+          text = src.slice(0, i + SHOW.chars);
           patch({ text });
-          await this.wait(0.02);
+          await this.wait(SHOW.every);
         }
       }
       if (requestId !== this.genSeq) return;
