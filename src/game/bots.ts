@@ -253,7 +253,9 @@ export function makeBot(scene: SceneSpec, useLaw = true, flip = false, skip: str
 
     case 'escape':
       return (e) => {
-        cover = e.tick > 20 && e.tick < 70;
+        // Cover until the escape latches. A step that runs many ticks before the page shows
+        // the word must not use up the chance: only a tick that sees the word covered latches.
+        cover = e.tick > 20 && !e.escapeLatched;
         if (startLedge) beside(startLedge);
         return frame();
       };
