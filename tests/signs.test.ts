@@ -48,6 +48,41 @@ describe('reading fingers', () => {
     expect(r.value).toBeNull();
   });
 
+  // Real hands: the thumb is rarely tucked neatly across the palm. A relaxed thumb
+  // beside a raised finger or two must not add to the count.
+  const relaxed = (n: number, side: 1 | -1, size: number, out = true) => {
+    const lm = signHand(1300, 260, n, side, size);
+    if (out) { const open = uprightHand(1300, 260, side, size); for (const i of [1, 2, 3, 4]) lm[i] = open[i]; }
+    return lm;
+  };
+
+  it('reads 1, 2 and 3 with the thumb relaxed out to the side, on either hand', () => {
+    for (const side of [1, -1] as const) for (const n of [1, 2, 3]) {
+      const r = new SignReader();
+      for (let i = 0; i < SIGN.commitTicks; i++) r.update([{ lm: relaxed(n, side, 1.6) }]);
+      expect(r.value, `${n} on side ${side}`).toBe(n);
+    }
+  });
+
+  it('a thumb that keeps slipping in and out does not stop 1 or 2 being read', () => {
+    for (const n of [1, 2]) {
+      const r = new SignReader();
+      // Out one tick in five: tracking noise at the edge of the old thumb threshold.
+      for (let i = 0; i < 40 && r.value === null; i++) r.update([{ lm: relaxed(n, -1, 1.6, i % 5 === 0) }]);
+      expect(r.value, String(n)).toBe(n);
+    }
+  });
+
+  it('a stray reading or two does not restart the count, but a hand that will not settle says nothing', () => {
+    const r = new SignReader();
+    const two = signHand(1300, 260, 2, -1, 2), three = signHand(1300, 260, 3, -1, 2);
+    for (let i = 0; i < 28 && r.value === null; i++) r.update([{ lm: i % 7 === 3 ? three : two }]);
+    expect(r.value).toBe(2);
+    const s2 = new SignReader();
+    for (let i = 0; i < 60; i++) s2.update([{ lm: i % 2 ? three : two }]);
+    expect(s2.value).toBeNull();
+  });
+
   it('only a raised hand signs: a palm held low to catch never does', () => {
     const r = new SignReader();
     for (let i = 0; i < 60; i++) r.update([{ lm: signHand(700, 800, 3, 1, 2) }]);

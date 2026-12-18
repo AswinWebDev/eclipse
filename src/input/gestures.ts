@@ -11,8 +11,13 @@ export const SIGN = {
   extend: 1.12,
   /** The thumb is out when its tip is this far (in hand scales) from the index knuckle. */
   thumbOut: 0.42,
-  /** Ticks a count must hold before it is read (0.4 s), so a hand on its way up says nothing. */
+  /**
+   * Ticks a count must be shown before it is read (0.4 s), so a hand on its way up says
+   * nothing. They need not be in a row: within the last `commitTicks / agree` ticks (0.5 s),
+   * a frame or two of tracking noise does not start the count again.
+   */
   commitTicks: 24,
+  agree: 0.8,
   /** Only a hand raised above this line signs (world units): a palm held low to catch never does. */
   skyY: 495,
 } as const;
@@ -35,9 +40,25 @@ export function countFingers(lm: Landmarks): number {
 export const signOf = (count: number): number => [0, 1, 2, 3, 5, 5][count] ?? 0;
 
 /**
- * Turns hands into a steady sign. The highest raised hand is read; a count is
- * taken once it has held for `commitTicks`, and it stays until a different one
- * is shown (a player can lower the hand and Pip still remembers).
+ * The sign a raised hand makes, from its four fingers only: 1, 2 or 3 of index, middle
+ * and ring up, or all four for an open hand (5). The thumb never counts. On real hands it
+ * is rarely tucked away: a relaxed thumb beside one raised finger read as two, and a thumb
+ * at the edge of the threshold made the count flicker so that it was never read at all.
+ */
+export function signOfHand(lm: Landmarks): number {
+  const wrist = lm[0];
+  let up = 0;
+  for (let f = 1; f <= 4; f++) {
+    const [, pip, , tip] = FINGERS[f];
+    if (dist(wrist, lm[tip]) > dist(wrist, lm[pip]) * SIGN.extend) up++;
+  }
+  return [0, 1, 2, 3, 5][up] ?? 0;
+}
+
+/**
+ * Turns hands into a steady sign. The highest raised hand is read; a count is taken
+ * once it has been shown for `commitTicks` of the last half second, and it stays until
+ * a different one is shown (a player can lower the hand and Pip still remembers).
  */
 export class SignReader {
   value: number | null = null;
@@ -46,9 +67,10 @@ export class SignReader {
   progress = 0;
   /** Where the reading hand is, for the numeral drawn above it. */
   at: Pt | null = null;
-  private held = 0;
+  /** What the raised hand showed on each of the last ticks, newest last. */
+  private recent: number[] = [];
 
-  reset(): void { this.value = null; this.showing = 0; this.progress = 0; this.at = null; this.held = 0; }
+  reset(): void { this.value = null; this.showing = 0; this.progress = 0; this.at = null; this.recent = []; }
 
   update(hands: { lm: Landmarks }[], skyY: number = SIGN.skyY): number | null {
     let best: { lm: Landmarks; c: Pt } | null = null;
@@ -56,12 +78,18 @@ export class SignReader {
       const c = palmCenter(h.lm);
       if (c.y < skyY && (!best || c.y < best.c.y)) best = { lm: h.lm, c };
     }
-    const n = best ? signOf(countFingers(best.lm)) : 0;
     this.at = best ? { x: best.c.x, y: Math.min(...best.lm.map((p) => p.y)) } : null;
-    if (n && n === this.showing) this.held++;
-    else { this.showing = n; this.held = n ? 1 : 0; }
-    this.progress = n ? Math.min(1, this.held / SIGN.commitTicks) : 0;
-    if (n && this.held >= SIGN.commitTicks) this.value = n;
+    if (!best) { this.recent = []; this.showing = 0; this.progress = 0; return this.value; }
+    this.recent.push(signOfHand(best.lm));
+    if (this.recent.length > Math.round(SIGN.commitTicks / SIGN.agree)) this.recent.shift();
+    // The count shown most often lately; it is read once it has been shown long enough.
+    const tally = new Map<number, number>();
+    for (const n of this.recent) if (n) tally.set(n, (tally.get(n) ?? 0) + 1);
+    let lead = 0, times = 0;
+    for (const [n, k] of tally) if (k > times) { lead = n; times = k; }
+    this.showing = lead;
+    this.progress = lead ? Math.min(1, times / SIGN.commitTicks) : 0;
+    if (lead && times >= SIGN.commitTicks) this.value = lead;
     return this.value;
   }
 }
